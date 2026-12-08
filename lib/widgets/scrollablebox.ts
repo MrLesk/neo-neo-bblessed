@@ -19,12 +19,13 @@ const Box = box.Box;
  */
 
 interface ScrollbarStyle {
-  fg?: string;
-  bg?: string;
-  bold?: boolean;
-  underline?: boolean;
-  inverse?: boolean;
-  invisible?: boolean;
+  fg?: any;
+  bg?: any;
+  bold?: any;
+  underline?: any;
+  inverse?: any;
+  invisible?: any;
+  [key: string]: any;
 }
 
 export interface ScrollbarConfig {
@@ -98,7 +99,7 @@ export interface ScrollableBoxCoords {
   yl: number;
 }
 
-interface ScrollableBoxInterface extends Box {
+interface ScrollableBoxInterface extends Record<string, any> {
   type: string;
   scrollable: boolean;
   childOffset: number;
@@ -550,7 +551,7 @@ class ScrollableBox extends Box {
  * Factory function for backward compatibility
  */
 function scrollableBox(options?: ScrollableBoxOptions): ScrollableBoxInterface {
-  return new ScrollableBox(options) as ScrollableBoxInterface;
+  return new ScrollableBox(options) as unknown as ScrollableBoxInterface;
 }
 
 // Attach the class as a property for direct access

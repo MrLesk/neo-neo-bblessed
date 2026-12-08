@@ -8,17 +8,21 @@
  * Modules
  */
 
-import Node from './node.js';
 import boxFactory from './box.js';
 const Box = boxFactory.Box;
-import * as xterm from '@xterm/headless';
-const XTerminal = xterm.Terminal;
-// Lazy-load node-pty only when Terminal is instantiated to avoid
-// requiring it at package import time.
 import { createRequire } from 'module';
 const _require: NodeJS.Require = (typeof require === 'function'
   ? require
   : createRequire(import.meta.url)) as unknown as NodeJS.Require;
+
+function getXTerminal(): any {
+  try {
+    const xterm = _require('@xterm/headless');
+    return (xterm && (xterm.Terminal || xterm.default?.Terminal)) || null;
+  } catch {
+    return null;
+  }
+}
 
 function getSpawn() {
   try {
@@ -29,7 +33,12 @@ function getSpawn() {
     return null;
   }
 }
-import { match, vcolors } from '../colors.js';
+import { match } from '../colors.js';
+import {
+  DEFAULT_COLOR,
+  type ColorChannel,
+  internStyle,
+} from '../style-attr.js';
 
 /**
  * Type definitions
@@ -47,8 +56,8 @@ class Terminal extends Box {
   args: string[];
   term: any;
   pty: any;
-  _onData: Function;
-  _rawAnsiBuffer: string;
+  _onData: ((...args: any[]) => void) | undefined;
+  _rawAnsiBuffer = '';
 
   constructor(options?: TerminalOptions) {
     // Handle malformed options gracefully
@@ -71,6 +80,15 @@ class Terminal extends Box {
     if (this.width > 0 && this.height > 0) {
       cols = Math.max(this.width - this.iwidth, 1);
       rows = Math.max(this.height - this.iheight, 1);
+    }
+
+    const XTerminal = getXTerminal();
+    if (!XTerminal) {
+      this.term = null;
+      this.setContent(
+        '{yellow-fg}Optional peer dependency "@xterm/headless" is required for Terminal widget.{/yellow-fg}'
+      );
+      return;
     }
 
     this.term = new XTerminal({
@@ -102,7 +120,7 @@ class Terminal extends Box {
         cwd: process.env.HOME,
       });
 
-      this.term.onData(d => this.pty && this.pty.write(d));
+      this.term.onData((d: any) => this.pty && this.pty.write(d));
     } else {
       this.pty = null as any;
     }
@@ -217,6 +235,7 @@ class Terminal extends Box {
 
     if (xi >= xl || yi >= yl) return ret;
 
+    if (!this.term) return ret;
     const buf = this.term.buffer.active;
     const viewportY = buf.viewportY || 0; // Get the current scroll position
 
@@ -242,51 +261,51 @@ class Terminal extends Box {
         }
         line[x][1] = chars;
 
-        // Use new 24-bit color format
-        var attr = this.dattr || 0x07 * 0x1000000; // fg=7, bg=0
-
-        // Enhanced attribute support (flags now using Math operations)
-        var flags = 0;
-        if (cell.isBold()) flags |= 1;
-        if (cell.isUnderline()) flags |= 2;
-        if (cell.isInverse()) flags |= 8;
-        if (cell.isDim()) flags |= 4;
-        if (cell.isItalic()) flags |= 16;
-        if (cell.isStrikethrough()) flags |= 32;
-        if (cell.isBlink()) flags |= 64;
-        if (cell.isInvisible()) flags |= 128;
-        if (cell.isOverline()) flags |= 256;
-
-        // 24-bit RGB color extraction
-        var fg = 0xffffff; // default (means use default)
-        var bg = 0xffffff; // default (means use default)
+        let fg: ColorChannel = DEFAULT_COLOR;
+        let bg: ColorChannel = DEFAULT_COLOR;
 
         if (!cell.isFgDefault()) {
           if (cell.isFgRGB()) {
-            // Store full RGB value directly
-            fg = cell.getFgColor(); // Already in 0xRRGGBB format
+            const c = cell.getFgColor();
+            fg = {
+              kind: 'rgb',
+              r: (c >> 16) & 0xff,
+              g: (c >> 8) & 0xff,
+              b: c & 0xff,
+            };
           } else if (cell.isFgPalette()) {
-            // Keep palette colors as-is (0-255)
-            fg = cell.getFgColor();
+            fg = { kind: 'palette', index: cell.getFgColor() & 0xff };
           }
         }
 
         if (!cell.isBgDefault()) {
           if (cell.isBgRGB()) {
-            // Store full RGB value directly
-            bg = cell.getBgColor(); // Already in 0xRRGGBB format
+            const c = cell.getBgColor();
+            bg = {
+              kind: 'rgb',
+              r: (c >> 16) & 0xff,
+              g: (c >> 8) & 0xff,
+              b: c & 0xff,
+            };
           } else if (cell.isBgPalette()) {
-            // Keep palette colors as-is (0-255)
-            bg = cell.getBgColor();
+            bg = { kind: 'palette', index: cell.getBgColor() & 0xff };
           }
         }
 
-        // Pack into new format: bg + (fg * 2^24) + (flags * 2^48)
-        attr = bg + fg * 0x1000000 + flags * 0x1000000000000;
-
-        line[x][0] = attr;
+        line[x][0] = internStyle({
+          fg,
+          bg,
+          bold: Boolean(cell.isBold()),
+          dim: Boolean(cell.isDim()),
+          italic: Boolean(cell.isItalic()),
+          underline: cell.isUnderline() ? 'single' : false,
+          blink: Boolean(cell.isBlink()),
+          inverse: Boolean(cell.isInverse()),
+          invisible: Boolean(cell.isInvisible()),
+          strikethrough: Boolean(cell.isStrikethrough()),
+        });
       }
-      line.dirty = true;
+      (line as any).dirty = true;
     }
 
     return ret;
@@ -326,11 +345,13 @@ class Terminal extends Box {
     if (this.pty) this.pty.kill();
     if (this.term) this.term.dispose();
     if (
+      this._onData &&
       this.screen.program.input &&
       typeof this.screen.program.input.removeListener === 'function'
     ) {
       this.screen.program.input.removeListener('data', this._onData);
     } else if (
+      this._onData &&
       this.screen.program.input &&
       typeof this.screen.program.input.off === 'function'
     ) {
@@ -343,7 +364,7 @@ class Terminal extends Box {
  * Factory function for backward compatibility
  */
 function terminal(options?: TerminalOptions): TerminalInterface {
-  return new Terminal(options) as TerminalInterface;
+  return new Terminal(options) as unknown as TerminalInterface;
 }
 
 // Attach the class as a property for direct access

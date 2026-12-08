@@ -1,10 +1,9 @@
 /**
- * widget.js - high-level interface for blessed
+ * widget.ts - high-level widget registry for neo-neo-bblessed
  * Copyright (c) 2013-2015, Christopher Jeffrey and contributors (MIT License).
- * https://github.com/chjj/blessed
+ * Copyright (c) 2025-2026, neo-neo-bblessed contributors (MIT License).
  */
 
-// Static imports for bundler compatibility
 import node from './widgets/node.js';
 import screen from './widgets/screen.js';
 import element from './widgets/element.js';
@@ -35,12 +34,29 @@ import table from './widgets/table.js';
 import listtable from './widgets/listtable.js';
 import terminal from './widgets/terminal.js';
 import image from './widgets/image.js';
-import ansiimage from './widgets/ansiimage.js';
-import overlayimage from './widgets/overlayimage.js';
-import video from './widgets/video.js';
 import layout from './widgets/layout.js';
+import braillecanvas from './widgets/braillecanvas.js';
+import sparkline from './widgets/sparkline.js';
+import barchart from './widgets/barchart.js';
+import stackedbar from './widgets/stackedbar.js';
+import linechart from './widgets/linechart.js';
+import gauge from './widgets/gauge.js';
+import donut from './widgets/donut.js';
+import heatmap from './widgets/heatmap.js';
+import datagrid from './widgets/datagrid.js';
+import { flexbox, gridbox, hstack, vstack, gridLayout } from './layout.js';
+import textinput from './widgets/textinput.js';
+import modal from './widgets/modal.js';
+import toast from './widgets/toast.js';
+import commandpalette from './widgets/commandpalette.js';
+import splitpane from './widgets/splitpane.js';
+import tabs from './widgets/tabs.js';
+import virtuallist from './widgets/virtuallist.js';
+import treeview from './widgets/treeview.js';
+import markdownview from './widgets/markdownview.js';
+import diffview from './widgets/diffview.js';
 
-const widget = {} as any;
+const widget: Record<string, any> = {};
 
 widget.classes = [
   'Node',
@@ -73,14 +89,31 @@ widget.classes = [
   'ListTable',
   'Terminal',
   'Image',
-  'ANSIImage',
-  'OverlayImage',
-  'Video',
   'Layout',
+  'BrailleCanvas',
+  'Sparkline',
+  'BarChart',
+  'StackedBar',
+  'LineChart',
+  'Gauge',
+  'Donut',
+  'Heatmap',
+  'DataGrid',
+  'FlexBox',
+  'GridBox',
+  'TextInput',
+  'Modal',
+  'Toast',
+  'CommandPalette',
+  'SplitPane',
+  'Tabs',
+  'VirtualList',
+  'TreeView',
+  'MarkdownView',
+  'DiffView',
 ];
 
-// Static widget mapping for bundler compatibility
-const widgetMap = {
+const widgetMap: Record<string, any> = {
   node,
   screen,
   element,
@@ -111,26 +144,50 @@ const widgetMap = {
   listtable,
   terminal,
   image,
-  ansiimage,
-  overlayimage,
-  video,
   layout,
+  braillecanvas,
+  sparkline,
+  barchart,
+  stackedbar,
+  linechart,
+  gauge,
+  donut,
+  heatmap,
+  datagrid,
+  flexbox,
+  gridbox,
+  textinput,
+  modal,
+  toast,
+  commandpalette,
+  splitpane,
+  tabs,
+  virtuallist,
+  treeview,
+  markdownview,
+  diffview,
 };
 
-widget.classes.forEach(function (name) {
-  var file = name.toLowerCase();
+for (const name of widget.classes) {
+  const file = name.toLowerCase();
   widget[name] = widget[file] = widgetMap[file];
-});
+}
+
+widget.hstack = hstack;
+widget.vstack = vstack;
+widget.gridLayout = gridLayout;
 
 widget.aliases = {
   ListBar: 'Listbar',
-  PNG: 'ANSIImage',
+  ImageBox: 'Image',
+  ANSIImage: 'Image',
+  PNG: 'Image',
 };
 
-Object.keys(widget.aliases).forEach(function (key) {
-  var name = widget.aliases[key];
+for (const key of Object.keys(widget.aliases)) {
+  const name = widget.aliases[key];
   widget[key] = widget[name];
   widget[key.toLowerCase()] = widget[name];
-});
+}
 
 export default widget;

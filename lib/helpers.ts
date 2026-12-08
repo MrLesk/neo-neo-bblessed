@@ -189,11 +189,16 @@ helpers.dropUnicode = function (text: string): string {
     .replace(unicode.chars.surrogate, '?');
 };
 
+export function registerScreenClass(screenClass: any): void {
+  helpers._screen = screenClass;
+}
+
+export function registerElementClass(elementClass: any): void {
+  helpers._element = elementClass;
+}
+
 Object.defineProperty(helpers, 'Screen', {
   get() {
-    if (!helpers._screen) {
-      helpers._screen = require('./widgets/screen');
-    }
     return helpers._screen;
   },
   enumerable: true,
@@ -202,9 +207,6 @@ Object.defineProperty(helpers, 'Screen', {
 
 Object.defineProperty(helpers, 'Element', {
   get() {
-    if (!helpers._element) {
-      helpers._element = require('./widgets/element');
-    }
     return helpers._element;
   },
   enumerable: true,

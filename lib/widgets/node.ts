@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * node.js - base abstract node for blessed
  * Copyright (c) 2013-2015, Christopher Jeffrey and contributors (MIT License).
@@ -78,24 +79,18 @@ interface NodeInterface extends EventEmitter {
  * Node
  */
 
+let registeredScreenClass: any = null;
+
+export function registerNodeScreenClass(screenClass: any): void {
+  registeredScreenClass = screenClass;
+}
+
 function Node(this: NodeInterface, options?: NodeOptions) {
-  var self = this;
-  // Use lazy require to avoid circular dependency with screen
-  var getScreen = () => {
-    try {
-      const screenModule = require('./screen.js');
-      return screenModule.default || screenModule;
-    } catch {
-      try {
-        const screenModule = require('./screen');
-        return screenModule.default || screenModule;
-      } catch {
-        // Return a fallback object if screen is not available
-        return { total: 0, global: null, instances: [] };
-      }
-    }
+  var Screen = registeredScreenClass || {
+    total: 0,
+    global: null,
+    instances: [],
   };
-  var Screen = getScreen();
 
   if (!(this instanceof Node)) {
     return new Node(options);

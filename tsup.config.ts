@@ -3,9 +3,15 @@ import { defineConfig } from 'tsup';
 export default defineConfig(options => ({
   entry: {
     blessed: 'lib/blessed.ts',
+    charts: 'lib/subpaths/charts.ts',
+    layout: 'lib/subpaths/layout.ts',
+    reactive: 'lib/subpaths/reactive.ts',
+    themes: 'lib/subpaths/themes.ts',
+    testing: 'lib/subpaths/testing.ts',
+    terminal: 'lib/subpaths/terminal.ts',
   },
   format: ['cjs', 'esm'],
-  target: 'node18',
+  target: 'node20',
   dts: {
     compilerOptions: {
       strict: false,
@@ -15,7 +21,7 @@ export default defineConfig(options => ({
       allowJs: true,
       checkJs: false,
       module: 'ESNext',
-      moduleResolution: 'Node',
+      moduleResolution: 'Bundler',
     },
   },
   sourcemap: true,
@@ -26,8 +32,6 @@ export default defineConfig(options => ({
   minify: options.minify ?? process.env.NODE_ENV === 'production',
   outDir: 'dist',
   skipNodeModulesBundle: true,
+  external: ['@xterm/headless', 'node-pty'],
   platform: 'node',
-  onSuccess: async () => {
-    console.log('Build completed successfully!');
-  },
 }));

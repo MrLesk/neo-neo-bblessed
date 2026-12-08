@@ -4,69 +4,55 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish (e.g., 1.0.0, patch, minor, major)'
+        description: 'Version to publish (e.g., 2.0.0, patch, minor, major)'
         required: true
         default: 'patch'
 
 jobs:
   publish:
-    if: github.ref_name == 'no-node-pty'
+    if: github.ref_name == 'main'
     runs-on: ubuntu-latest
     permissions:
-      # OIDC token for npm trusted publishing
       id-token: write
-      # Create Release step
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      # Trusted publishing requires npm 11.5.1+
-      - name: Update npm
+      - name: Update npm for OIDC Trusted Publishing
         run: npm install -g npm@11
 
       - name: Install dependencies
         run: npm ci
-      
-      - name: Build the project
-        run: npm run build
-      
-      - name: Update package name to neo-neo-bblessed
-        run: |
-          npm pkg set name=neo-neo-bblessed
-          npm pkg set repository.url=git://github.com/${{ github.repository }}.git
-          npm pkg set homepage=https://github.com/${{ github.repository }}
-          npm pkg set bugs.url=https://github.com/${{ github.repository }}/issues
-      
-      - name: Version bump
-        run: |
-          if [[ "${{ github.event.inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            npm version ${{ github.event.inputs.version }} --no-git-tag-version
-          else
-            npm version ${{ github.event.inputs.version }} --no-git-tag-version
-          fi
-      
-      - name: Publish to NPM
-        run: npm publish --access public
-      
-      - name: Create Release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: v${{ github.event.inputs.version }}
-          release_name: Release v${{ github.event.inputs.version }}
-          body: |
-            Published neo-neo-bblessed to npm
-            
-            Changes:
-            - Bun bundling support with inlined terminfo
-            - Improved asset resolution for bundlers
-          draft: false
-          prerelease: false
 
+      - name: Verify build, types, lint, format, and tests
+        run: npm run check
+
+      - name: Set release version
+        id: version
+        run: |
+          CURRENT=$(node -p "require('./package.json').version")
+          INPUT="${{ github.event.inputs.version }}"
+          if [[ "$INPUT" != "$CURRENT" ]]; then
+            npm version "$INPUT" --no-git-tag-version
+          fi
+          FINAL=$(node -p "require('./package.json').version")
+          echo "tag=v$FINAL" >> "$GITHUB_OUTPUT"
+          echo "version=$FINAL" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to npm
+        run: npm publish --access public --provenance
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" \
+            --title "Release ${{ steps.version.outputs.tag }}" \
+            --generate-notes

@@ -1,5 +1,9 @@
-Copyright (c) 2013-2015, Christopher Jeffrey and contributors
-https://github.com/chjj/
+MIT License
+
+Copyright (c) 2013-2015, Christopher Jeffrey and contributors (https://github.com/chjj/blessed)
+Copyright (c) 2015-2017, Iuri Matias and neo-blessed contributors
+Copyright (c) 2024-2025, Eirik Brandtzæg (https://github.com/eirikb)
+Copyright (c) 2025-2026, Alex Gavrilescu (https://github.com/MrLesk) and neo-neo-bblessed contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
