@@ -4,15 +4,24 @@
  * https://github.com/chjj/blessed
  */
 
+import {
+  TAGGED_RGB_FLAG,
+  blendStyleIds,
+  oklchToRgb,
+  parseColorChannel,
+} from './style-attr.js';
+
+export { oklchToRgb, parseColorChannel };
+
 interface RGB {
   0: number;
   1: number;
   2: number;
 }
 
-type ColorInput = string | number[] | RGB;
+type ColorInput = string | number | number[] | RGB | null | undefined;
 
-interface ColorModule {
+export interface ColorModule {
   match(r1: number | string | number[], g1?: number, b1?: number): number;
   RGBToHex(r: number | number[], g?: number, b?: number): string;
   hexToRGB(hex: string): number[];
@@ -88,10 +97,17 @@ export function match(
 }
 
 export function RGBToHex(r: number | number[], g?: number, b?: number): string {
+  let rv: number;
+  let gv: number;
+  let bv: number;
   if (Array.isArray(r)) {
-    b = r[2];
-    g = r[1];
-    r = r[0];
+    rv = r[0] ?? 0;
+    gv = r[1] ?? 0;
+    bv = r[2] ?? 0;
+  } else {
+    rv = r;
+    gv = g ?? 0;
+    bv = b ?? 0;
   }
 
   function hex(n: number): string {
@@ -100,7 +116,7 @@ export function RGBToHex(r: number | number[], g?: number, b?: number): string {
     return hexStr;
   }
 
-  return '#' + hex(r) + hex(g) + hex(b);
+  return '#' + hex(rv) + hex(gv) + hex(bv);
 }
 
 export function hexToRGB(hex: string): number[] {
@@ -144,26 +160,23 @@ export function mixColors(
   c2: number,
   alpha?: number | null
 ): number {
-  // Handle new default color marker
-  if (c1 === 0xffffff) c1 = 0;
-  if (c2 === 0xffffff) c2 = 0;
-  if (alpha === null) alpha = 0.5;
+  const a = alpha == null ? 0.5 : alpha;
+  const ch1 = parseColorChannel(c1 === 0xffffff || c1 < 0 ? 0 : c1);
+  const ch2 = parseColorChannel(c2 === 0xffffff || c2 < 0 ? 0 : c2);
+  const rgb1 =
+    ch1.kind === 'rgb'
+      ? [ch1.r, ch1.g, ch1.b]
+      : vcolors[ch1.kind === 'palette' ? ch1.index : 0] || [0, 0, 0];
+  const rgb2 =
+    ch2.kind === 'rgb'
+      ? [ch2.r, ch2.g, ch2.b]
+      : vcolors[ch2.kind === 'palette' ? ch2.index : 0] || [0, 0, 0];
 
-  const c1Color = vcolors[c1];
-  var r1 = c1Color[0];
-  var g1 = c1Color[1];
-  var b1 = c1Color[2];
+  const r = (rgb1[0] + (rgb2[0] - rgb1[0]) * a) | 0;
+  const g = (rgb1[1] + (rgb2[1] - rgb1[1]) * a) | 0;
+  const b = (rgb1[2] + (rgb2[2] - rgb1[2]) * a) | 0;
 
-  const c2Color = vcolors[c2];
-  var r2 = c2Color[0];
-  var g2 = c2Color[1];
-  var b2 = c2Color[2];
-
-  r1 += ((r2 - r1) * alpha) | 0;
-  g1 += ((g2 - g1) * alpha) | 0;
-  b1 += ((b2 - b1) * alpha) | 0;
-
-  return match([r1, g1, b1]);
+  return match([r, g, b]);
 }
 
 export function blend(
@@ -171,97 +184,12 @@ export function blend(
   attr2?: number | null,
   alpha?: number
 ): number {
-  var name, i, c, nc;
-
-  // Extract colors from new format
-  var bg = attr & 0xffffff;
-  var fg = Math.floor(attr / 0x1000000) & 0xffffff;
-  var flags = Math.floor(attr / 0x1000000000000);
-
-  if (attr2 !== null) {
-    var bg2 = attr2 & 0xffffff;
-    var fg2 = Math.floor(attr2 / 0x1000000) & 0xffffff;
-
-    // Handle default colors
-    if (bg === 0xffffff) bg = 0;
-    if (bg2 === 0xffffff) bg2 = 0;
-    if (fg === 0xffffff) fg = 7;
-    if (fg2 === 0xffffff) fg2 = 7;
-
-    // For RGB colors (> 255), convert to palette for blending
-    if (bg > 255) bg = match([(bg >> 16) & 0xff, (bg >> 8) & 0xff, bg & 0xff]);
-    if (bg2 > 255)
-      bg2 = match([(bg2 >> 16) & 0xff, (bg2 >> 8) & 0xff, bg2 & 0xff]);
-    if (fg > 255) fg = match([(fg >> 16) & 0xff, (fg >> 8) & 0xff, fg & 0xff]);
-    if (fg2 > 255)
-      fg2 = match([(fg2 >> 16) & 0xff, (fg2 >> 8) & 0xff, fg2 & 0xff]);
-
-    bg = mixColors(bg, bg2, alpha);
-    fg = mixColors(fg, fg2, alpha);
-  } else {
-    // Handle single color processing
-    if (bg === 0xffffff) bg = 0;
-    if (fg === 0xffffff) fg = 7;
-
-    // For RGB colors, convert to palette
-    if (bg > 255) bg = match([(bg >> 16) & 0xff, (bg >> 8) & 0xff, bg & 0xff]);
-    if (fg > 255) fg = match([(fg >> 16) & 0xff, (fg >> 8) & 0xff, fg & 0xff]);
-
-    // Apply cache and brightness adjustments for palette colors
-    if (bg <= 255) {
-      if ((blend as any)._cache[bg] !== null) {
-        bg = (blend as any)._cache[bg];
-      } else if (bg >= 8 && bg <= 15) {
-        bg -= 8;
-      } else {
-        name = ncolors[bg];
-        if (name) {
-          for (i = 0; i < ncolors.length; i++) {
-            if (name === ncolors[i] && i !== bg) {
-              c = vcolors[bg];
-              nc = vcolors[i];
-              if (nc[0] + nc[1] + nc[2] < c[0] + c[1] + c[2]) {
-                (blend as any)._cache[bg] = i;
-                bg = i;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (fg <= 255) {
-      if ((blend as any)._cache[fg] !== null) {
-        fg = (blend as any)._cache[fg];
-      } else if (fg >= 8 && fg <= 15) {
-        fg -= 8;
-      } else {
-        name = ncolors[fg];
-        if (name) {
-          for (i = 0; i < ncolors.length; i++) {
-            if (name === ncolors[i] && i !== fg) {
-              c = vcolors[fg];
-              nc = vcolors[i];
-              if (nc[0] + nc[1] + nc[2] < c[0] + c[1] + c[2]) {
-                (blend as any)._cache[fg] = i;
-                fg = i;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Pack back into new format
-  return bg + fg * 0x1000000 + flags * 0x1000000000000;
+  return blendStyleIds(attr, attr2, alpha ?? 0.5);
 }
 
-blend._cache = {};
+blend._cache = {} as Record<number, number>;
 
-export const _cache = {};
+export const _cache: Record<number, number> = {};
 
 export function reduce(color: number, total: number): number {
   if (color >= 16 && total <= 16) {
@@ -390,43 +318,10 @@ export const colorNames: { [key: string]: number } = {
 };
 
 export function convert(color: ColorInput): number {
-  let result: number;
-  if (typeof color === 'number') {
-    result = color;
-  } else if (typeof color === 'string') {
-    let name = color.replace(/[\- ]/g, '');
-    if (colorNames[name] !== null) {
-      result = colorNames[name];
-    } else if (color.startsWith('#')) {
-      // Handle hex colors like #ff0000
-      const hex = color.slice(1);
-      if (hex.length === 6) {
-        const r = parseInt(hex.slice(0, 2), 16);
-        const g = parseInt(hex.slice(2, 4), 16);
-        const b = parseInt(hex.slice(4, 6), 16);
-        result = (r << 16) | (g << 8) | b; // Return full RGB value
-      } else {
-        result = match(color);
-      }
-    } else {
-      result = match(color);
-    }
-  } else if (Array.isArray(color) && color.length === 3) {
-    // Handle RGB arrays like [255, 0, 0]
-    const [r, g, b] = color;
-    if (r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255) {
-      result = (r << 16) | (g << 8) | b; // Return full RGB value
-    } else {
-      result = match(color);
-    }
-  } else if (Array.isArray(color)) {
-    result = match(color);
-  } else {
-    result = -1;
-  }
-
-  // Return default color marker for undefined/null/-1, otherwise return the color
-  return result !== -1 ? result : 0xffffff;
+  const ch = parseColorChannel(color);
+  if (ch.kind === 'default') return -1;
+  if (ch.kind === 'palette') return ch.index;
+  return TAGGED_RGB_FLAG | (ch.r << 16) | (ch.g << 8) | ch.b;
 }
 
 // Map higher colors to the first 8 colors.

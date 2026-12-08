@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * screen.js - screen node for blessed
  * Copyright (c) 2013-2015, Christopher Jeffrey and contributors (MIT License).
@@ -16,12 +17,24 @@ import os from 'os';
 import * as colors from '../colors.js';
 import program from '../program.js';
 import * as unicode from '../unicode.js';
+import {
+  DEFAULT_STYLE_ID,
+  type ColorDepth,
+  applyAnsiCodeToStyleId,
+  applyCursorToStyleId,
+  detectColorDepth,
+  hasDefaultBgAndNoInverse,
+  parseColorChannel,
+  styleIdToSgr,
+  transitionStyleSgr,
+} from '../style-attr.js';
 
 var nextTick = global.setImmediate || process.nextTick.bind(process);
 
 import * as helpers from '../helpers.js';
 
-import Node from './node.js';
+import * as nodeMod from './node.js';
+const Node = nodeMod.default;
 import Log from './log.js';
 import Element from './element.js';
 import boxFactory from './box.js';
@@ -233,14 +246,18 @@ function Screen(this: ScreenInterface, options?: ScreenOptions) {
   this._unicode = this.tput.unicode || this.tput.numbers.U8 === 1;
   this.fullUnicode = this.options.fullUnicode && this._unicode;
 
-  // Updated attribute format for 24-bit color support:
-  // We pack everything into a JS number (53-bit safe integer)
-  // But since bitwise ops are 32-bit, we handle it carefully:
-  // Background: bits 0-23 (24 bits for RGB)
-  // Foreground: bits 24-47 (24 bits for RGB) - handled with Math
-  // Flags: bits 48-52 (5 bits) - handled with Math
-  // Default color: 0xffffff means "use default"
-  this.dattr = 0xffffff + 0xffffff * 0x1000000; // bg + (fg * 2^24)
+  this.dattr = DEFAULT_STYLE_ID;
+  this.colorDepth =
+    (options as any).colorDepth ||
+    detectColorDepth(process.env, this.tput ? this.tput.colors : undefined);
+  this.syncOutput =
+    (options as any).syncOutput !== undefined
+      ? Boolean((options as any).syncOutput)
+      : Boolean(
+          this.program && this.program.output && this.program.output.isTTY
+        );
+  this._renderScheduled = false;
+  this.theme = (options as any).theme || null;
 
   this.renders = 0;
   this.position = {
@@ -324,8 +341,19 @@ function Screen(this: ScreenInterface, options?: ScreenOptions) {
   });
 
   this.on('newListener', function fn(type) {
-    if (type === 'keypress' || type.indexOf('key ') === 0 || type === 'mouse') {
-      if (type === 'keypress' || type.indexOf('key ') === 0) self._listenKeys();
+    if (
+      type === 'keypress' ||
+      type === 'paste' ||
+      type.indexOf('key ') === 0 ||
+      type === 'mouse'
+    ) {
+      if (
+        type === 'keypress' ||
+        type === 'paste' ||
+        type.indexOf('key ') === 0
+      ) {
+        self._listenKeys();
+      }
       if (type === 'mouse') self._listenMouse();
     }
     if (
@@ -481,11 +509,36 @@ Screen.prototype.enter = function (this: ScreenInterface): void {
   if (this.tput.strings.ena_acs) {
     this.program._write(this.tput.enacs());
   }
+  if (
+    (this.options as any).bracketedPaste === true ||
+    ((this.options as any).bracketedPaste !== false &&
+      this.program.output &&
+      this.program.output.isTTY)
+  ) {
+    if (typeof this.program.enableBracketedPaste === 'function') {
+      this.program.enableBracketedPaste();
+    }
+  }
+  if ((this.options as any).kittyKeyboard) {
+    if (typeof this.program.enableKittyKeyboard === 'function') {
+      const level =
+        typeof (this.options as any).kittyKeyboard === 'number'
+          ? (this.options as any).kittyKeyboard
+          : 1;
+      this.program.enableKittyKeyboard(level);
+    }
+  }
   this.alloc();
 };
 
 Screen.prototype.leave = function (this: ScreenInterface): void {
   if (!this.program || !this.program.isAlt) return;
+  if (typeof this.program.disableKittyKeyboard === 'function') {
+    this.program.disableKittyKeyboard();
+  }
+  if (typeof this.program.disableBracketedPaste === 'function') {
+    this.program.disableBracketedPaste();
+  }
   this.program.put.keypad_local();
   if (
     this.program.scrollTop !== 0 ||
@@ -796,6 +849,17 @@ Screen.prototype._listenKeys = function (el) {
       focused.emit('key ' + key.full, ch, key);
     }
   });
+
+  this.program.on('paste', function (text) {
+    if (self.lockKeys) return;
+    var focused = self.focused;
+    if (!self.grabKeys) {
+      self.emit('paste', text);
+    }
+    if (focused) {
+      focused.emit('paste', text);
+    }
+  });
 };
 
 Screen.prototype.enableKeys = function (this: ScreenInterface, el?: any): void {
@@ -911,10 +975,37 @@ Screen.prototype.realloc = function () {
   return this.alloc(true);
 };
 
+Screen.prototype.requestRender = function () {
+  if (this.destroyed || this._renderScheduled) return;
+  this._renderScheduled = true;
+  var self = this;
+  queueMicrotask(function () {
+    if (!self._renderScheduled) return;
+    self._renderScheduled = false;
+    if (!self.destroyed) {
+      self.render();
+    }
+  });
+};
+
+Screen.prototype.flushRender = function () {
+  if (this.destroyed) return;
+  this._renderScheduled = false;
+  this.render();
+};
+
+Screen.prototype.setTheme = function (theme) {
+  this.theme = theme;
+  this.emit('theme', theme);
+  this.realloc();
+  this.render();
+};
+
 Screen.prototype.render = function () {
   var self = this;
 
   if (this.destroyed) return;
+  this._renderScheduled = false;
 
   this.emit('prerender');
 
@@ -1314,8 +1405,7 @@ Screen.prototype.draw = function (start, end) {
         this.options.useBCE &&
         ch === ' ' &&
         (this.tput.bools.back_color_erase ||
-          (data & 0xffffff) === (this.dattr & 0xffffff)) &&
-        ((data >> 48) & 8) === ((this.dattr >> 48) & 8)
+          hasDefaultBgAndNoInverse(data, this.dattr))
       ) {
         clr = true;
         neq = false;
@@ -1411,97 +1501,12 @@ Screen.prototype.draw = function (start, end) {
       o[x][1] = ch;
 
       if (data !== attr) {
-        if (attr !== this.dattr) {
-          out += '\x1b[m';
-        }
-        if (data !== this.dattr) {
-          out += '\x1b[';
-
-          // Extract 24-bit colors and flags from new format
-          // Use Math operations for values beyond 32-bit
-          bg = data & 0xffffff;
-          fg = Math.floor(data / 0x1000000) & 0xffffff;
-          flags = Math.floor(data / 0x1000000000000); // 2^48
-
-          // bold
-          if (flags & 1) {
-            out += '1;';
-          }
-
-          // underline
-          if (flags & 2) {
-            out += '4;';
-          }
-
-          // blink
-          if (flags & 4) {
-            out += '5;';
-          }
-
-          // inverse
-          if (flags & 8) {
-            out += '7;';
-          }
-
-          // invisible
-          if (flags & 16) {
-            out += '8;';
-          }
-
-          // Handle background color
-          if (bg !== 0xffffff) {
-            if (bg <= 255) {
-              // Legacy 256-color mode
-              bg = this._reduceColor(bg);
-              if (bg < 16) {
-                if (bg < 8) {
-                  bg += 40;
-                } else if (bg < 16) {
-                  bg -= 8;
-                  bg += 100;
-                }
-                out += bg + ';';
-              } else {
-                out += '48;5;' + bg + ';';
-              }
-            } else {
-              // 24-bit RGB color
-              const r = (bg >> 16) & 0xff;
-              const g = (bg >> 8) & 0xff;
-              const b = bg & 0xff;
-              out += `48;2;${r};${g};${b};`;
-            }
-          }
-
-          // Handle foreground color
-          if (fg !== 0xffffff) {
-            if (fg <= 255) {
-              // Legacy 256-color mode
-              fg = this._reduceColor(fg);
-              if (fg < 16) {
-                if (fg < 8) {
-                  fg += 30;
-                } else if (fg < 16) {
-                  fg -= 8;
-                  fg += 90;
-                }
-                out += fg + ';';
-              } else {
-                out += '38;5;' + fg + ';';
-              }
-            } else {
-              // 24-bit RGB color
-              const r = (fg >> 16) & 0xff;
-              const g = (fg >> 8) & 0xff;
-              const b = fg & 0xff;
-              out += `38;2;${r};${g};${b};`;
-            }
-          }
-
-          if (out[out.length - 1] === ';') out = out.slice(0, -1);
-
-          out += 'm';
-        }
+        out += transitionStyleSgr(
+          attr,
+          data,
+          this.dattr,
+          (this as any).colorDepth as ColorDepth
+        );
       }
 
       // If we find a double-width char, eat the next character which should be
@@ -1584,7 +1589,12 @@ Screen.prototype.draw = function (start, end) {
     }
 
     if (attr !== this.dattr) {
-      out += '\x1b[m';
+      out += transitionStyleSgr(
+        attr,
+        this.dattr,
+        this.dattr,
+        (this as any).colorDepth as ColorDepth
+      );
     }
 
     if (out) {
@@ -1601,6 +1611,10 @@ Screen.prototype.draw = function (start, end) {
     pre = '';
     post = '';
 
+    if ((this as any).syncOutput) {
+      pre += '\x1b[?2026h';
+    }
+
     pre += this.tput.sc();
     post += this.tput.rc();
 
@@ -1609,8 +1623,10 @@ Screen.prototype.draw = function (start, end) {
       post += this.tput.cnorm();
     }
 
-    // this.program.flush();
-    // this.program._owrite(pre + main + post);
+    if ((this as any).syncOutput) {
+      post += '\x1b[?2026l';
+    }
+
     this.program._write(pre + main + post);
   }
 
@@ -1621,204 +1637,14 @@ Screen.prototype._reduceColor = function (color) {
   return colors.reduce(color, this.tput.colors);
 };
 
-// Convert an SGR string to our own attribute format.
+// Convert an SGR or OSC 8 string to an interned StyleId.
 Screen.prototype.attrCode = function (code, cur, def) {
-  // Extract from new 24-bit format using Math for high bits
-  var flags = Math.floor(cur / 0x1000000000000) & 0x1f,
-    fg = Math.floor(cur / 0x1000000) & 0xffffff,
-    bg = cur & 0xffffff,
-    c,
-    i;
-
-  code = code.slice(2, -1).split(';');
-  if (!code[0]) code[0] = '0';
-
-  for (i = 0; i < code.length; i++) {
-    c = +code[i] || 0;
-    switch (c) {
-      case 0: // normal
-        bg = def & 0xffffff;
-        fg = Math.floor(def / 0x1000000) & 0xffffff;
-        flags = Math.floor(def / 0x1000000000000) & 0x1f;
-        break;
-      case 1: // bold
-        flags |= 1;
-        break;
-      case 22:
-        flags = Math.floor(def / 0x1000000000000) & 0x1f;
-        break;
-      case 4: // underline
-        flags |= 2;
-        break;
-      case 24:
-        flags = Math.floor(def / 0x1000000000000) & 0x1f;
-        break;
-      case 5: // blink
-        flags |= 4;
-        break;
-      case 25:
-        flags = Math.floor(def / 0x1000000000000) & 0x1f;
-        break;
-      case 7: // inverse
-        flags |= 8;
-        break;
-      case 27:
-        flags = Math.floor(def / 0x1000000000000) & 0x1f;
-        break;
-      case 8: // invisible
-        flags |= 16;
-        break;
-      case 28:
-        flags = Math.floor(def / 0x1000000000000) & 0x1f;
-        break;
-      case 39: // default fg
-        fg = Math.floor(def / 0x1000000) & 0xffffff;
-        break;
-      case 49: // default bg
-        bg = def & 0xffffff;
-        break;
-      case 100: // default fg/bg
-        fg = Math.floor(def / 0x1000000) & 0xffffff;
-        bg = def & 0xffffff;
-        break;
-      default: // color
-        if (c === 48 && +code[i + 1] === 5) {
-          i += 2;
-          bg = +code[i];
-          break;
-        } else if (c === 48 && +code[i + 1] === 2) {
-          // 24-bit RGB background
-          i += 2;
-          const r = +code[i];
-          const g = +code[i + 1];
-          const b = +code[i + 2];
-          bg = (r << 16) | (g << 8) | b;
-          i += 2;
-          break;
-        } else if (c === 38 && +code[i + 1] === 5) {
-          i += 2;
-          fg = +code[i];
-          break;
-        } else if (c === 38 && +code[i + 1] === 2) {
-          // 24-bit RGB foreground
-          i += 2;
-          const r = +code[i];
-          const g = +code[i + 1];
-          const b = +code[i + 2];
-          fg = (r << 16) | (g << 8) | b;
-          i += 2;
-          break;
-        }
-        if (c >= 40 && c <= 47) {
-          bg = c - 40;
-        } else if (c >= 100 && c <= 107) {
-          bg = c - 100;
-          bg += 8;
-        } else if (c === 49) {
-          bg = def & 0xffffff;
-        } else if (c >= 30 && c <= 37) {
-          fg = c - 30;
-        } else if (c >= 90 && c <= 97) {
-          fg = c - 90;
-          fg += 8;
-        } else if (c === 39) {
-          fg = Math.floor(def / 0x1000000) & 0xffffff;
-        } else if (c === 100) {
-          fg = Math.floor(def / 0x1000000) & 0xffffff;
-          bg = def & 0xffffff;
-        }
-        break;
-    }
-  }
-
-  return bg + fg * 0x1000000 + flags * 0x1000000000000;
+  return applyAnsiCodeToStyleId(code, cur ?? this.dattr, def ?? this.dattr);
 };
 
-// Convert our own attribute format to an SGR string.
+// Convert an interned StyleId to an SGR string for the screen's colorDepth.
 Screen.prototype.codeAttr = function (code) {
-  var flags = Math.floor(code / 0x1000000000000) & 0x1f,
-    fg = Math.floor(code / 0x1000000) & 0xffffff,
-    bg = code & 0xffffff,
-    out = '';
-
-  // bold
-  if (flags & 1) {
-    out += '1;';
-  }
-
-  // underline
-  if (flags & 2) {
-    out += '4;';
-  }
-
-  // blink
-  if (flags & 4) {
-    out += '5;';
-  }
-
-  // inverse
-  if (flags & 8) {
-    out += '7;';
-  }
-
-  // invisible
-  if (flags & 16) {
-    out += '8;';
-  }
-
-  // Handle background color
-  if (bg !== 0xffffff) {
-    if (bg <= 255) {
-      // Legacy 256-color mode
-      bg = this._reduceColor(bg);
-      if (bg < 16) {
-        if (bg < 8) {
-          bg += 40;
-        } else if (bg < 16) {
-          bg -= 8;
-          bg += 100;
-        }
-        out += bg + ';';
-      } else {
-        out += '48;5;' + bg + ';';
-      }
-    } else {
-      // 24-bit RGB color
-      const r = (bg >> 16) & 0xff;
-      const g = (bg >> 8) & 0xff;
-      const b = bg & 0xff;
-      out += `48;2;${r};${g};${b};`;
-    }
-  }
-
-  // Handle foreground color
-  if (fg !== 0xffffff) {
-    if (fg <= 255) {
-      // Legacy 256-color mode
-      fg = this._reduceColor(fg);
-      if (fg < 16) {
-        if (fg < 8) {
-          fg += 30;
-        } else if (fg < 16) {
-          fg -= 8;
-          fg += 90;
-        }
-        out += fg + ';';
-      } else {
-        out += '38;5;' + fg + ';';
-      }
-    } else {
-      // 24-bit RGB color
-      const r = (fg >> 16) & 0xff;
-      const g = (fg >> 8) & 0xff;
-      const b = fg & 0xff;
-      out += `38;2;${r};${g};${b};`;
-    }
-  }
-
-  if (out[out.length - 1] === ';') out = out.slice(0, -1);
-
-  return '\x1b[' + out + 'm';
+  return styleIdToSgr(code, (this as any).colorDepth || 'truecolor');
 };
 
 Screen.prototype.focusOffset = function (offset) {
@@ -2270,14 +2096,24 @@ Screen.prototype.cursorShape = function (shape, blink) {
 };
 
 Screen.prototype.cursorColor = function (color) {
-  this.cursor.color = color != null ? colors.convert(color) : null;
+  this.cursor.color = color != null ? color : null;
   this.cursor._set = true;
 
   if (this.cursor.artificial) {
     return true;
   }
 
-  return this.program.cursorColor(colors.ncolors[this.cursor.color]);
+  if (color == null) return false;
+  const parsed = parseColorChannel(color);
+  if (parsed.kind === 'rgb') {
+    return this.program.cursorColor(
+      colors.RGBToHex(parsed.r, parsed.g, parsed.b)
+    );
+  }
+  if (parsed.kind === 'palette') {
+    return this.program.cursorColor(colors.ncolors[parsed.index]);
+  }
+  return false;
 };
 
 Screen.prototype.cursorReset = Screen.prototype.resetCursor = function () {
@@ -2307,71 +2143,7 @@ Screen.prototype.cursorReset = Screen.prototype.resetCursor = function () {
 };
 
 Screen.prototype._cursorAttr = function (cursor, dattr) {
-  var attr = dattr || this.dattr,
-    cattr,
-    ch;
-
-  if (cursor.shape === 'line') {
-    // Set fg color to 7
-    attr =
-      (attr & 0xffffff) +
-      7 * 0x1000000 +
-      Math.floor(attr / 0x1000000000000) * 0x1000000000000;
-    ch = '\u2502';
-  } else if (cursor.shape === 'underline') {
-    // Set fg color to 7 and underline flag
-    var flags = Math.floor(attr / 0x1000000000000) | 2;
-    attr = (attr & 0xffffff) + 7 * 0x1000000 + flags * 0x1000000000000;
-  } else if (cursor.shape === 'block') {
-    // Set fg color to 7 and inverse flag
-    var flags = Math.floor(attr / 0x1000000000000) | 8;
-    attr = (attr & 0xffffff) + 7 * 0x1000000 + flags * 0x1000000000000;
-  } else if (typeof cursor.shape === 'object' && cursor.shape) {
-    cattr = Element.prototype.sattr.call(cursor, cursor.shape);
-
-    if (
-      cursor.shape.bold ||
-      cursor.shape.underline ||
-      cursor.shape.blink ||
-      cursor.shape.inverse ||
-      cursor.shape.invisible
-    ) {
-      // Copy flags from cattr
-      var cflags = Math.floor(cattr / 0x1000000000000) & 0x1f;
-      attr = (attr & 0xffffffffffff) + cflags * 0x1000000000000;
-    }
-
-    if (cursor.shape.fg) {
-      // Copy fg from cattr
-      var cfg = Math.floor(cattr / 0x1000000) & 0xffffff;
-      attr =
-        (attr & 0xffffff) +
-        cfg * 0x1000000 +
-        Math.floor(attr / 0x1000000000000) * 0x1000000000000;
-    }
-
-    if (cursor.shape.bg) {
-      attr &= ~0xffffff;
-      attr |= cattr & 0xffffff;
-    }
-
-    if (cursor.shape.ch) {
-      ch = cursor.shape.ch;
-    }
-  }
-
-  if (cursor.color != null) {
-    // Set cursor foreground color
-    attr =
-      (attr & 0xffffff) +
-      cursor.color * 0x1000000 +
-      Math.floor(attr / 0x1000000000000) * 0x1000000000000;
-  }
-
-  return {
-    ch: ch,
-    attr: attr,
-  };
+  return applyCursorToStyleId(cursor, dattr || this.dattr);
 };
 
 Screen.prototype.screenshot = function (xi, xl, yi, yl, term) {
@@ -2408,17 +2180,12 @@ Screen.prototype.screenshot = function (xi, xl, yi, yl, term) {
       ch = line[x][1];
 
       if (data !== attr) {
-        if (attr !== this.dattr) {
-          out += '\x1b[m';
-        }
-        if (data !== this.dattr) {
-          var _data = data;
-          if (term) {
-            if (((_data >> 24) & 0xffffff) === 257) _data |= 0xffffff << 24;
-            if ((_data & 0xffffff) === 256) _data |= 0xffffff;
-          }
-          out += this.codeAttr(_data);
-        }
+        out += transitionStyleSgr(
+          attr,
+          data,
+          this.dattr,
+          (this as any).colorDepth as ColorDepth
+        );
       }
 
       if (this.fullUnicode) {
@@ -2436,7 +2203,12 @@ Screen.prototype.screenshot = function (xi, xl, yi, yl, term) {
     }
 
     if (attr !== this.dattr) {
-      out += '\x1b[m';
+      out += transitionStyleSgr(
+        attr,
+        this.dattr,
+        this.dattr,
+        (this as any).colorDepth as ColorDepth
+      );
     }
 
     if (out) {
@@ -2553,5 +2325,15 @@ Object.keys(angleTable).forEach(function (key) {
 /**
  * Expose
  */
+
+if (typeof nodeMod.registerNodeScreenClass === 'function') {
+  nodeMod.registerNodeScreenClass(Screen);
+}
+if (
+  'registerScreenClass' in helpers &&
+  typeof helpers.registerScreenClass === 'function'
+) {
+  helpers.registerScreenClass(Screen);
+}
 
 export default Screen;

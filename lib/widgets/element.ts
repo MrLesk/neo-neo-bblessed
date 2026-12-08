@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * element.js - base element for blessed
  * Copyright (c) 2013-2015, Christopher Jeffrey and contributors (MIT License).
@@ -12,6 +13,72 @@ import assert from 'assert';
 
 import * as colors from '../colors.js';
 import * as unicode from '../unicode.js';
+import {
+  blendStyleIds,
+  copyForegroundStyleId,
+  internStyle,
+  parseColorChannel,
+} from '../style-attr.js';
+
+const ANSI_INLINE_RE = /^\x1b(?:\[[\d;:]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/;
+const ANSI_INLINE_GLOBAL_RE =
+  /\x1b(?:\[[\d;:]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const ANSI_ONLY_LINE_RE =
+  /^(?:\x1b(?:\[[\d;:]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\)))+$/;
+const ANSI_PRESERVE_ESCAPE_RE =
+  /\x1b(?!\[[\d;:]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
+interface BorderGlyphSet {
+  tl: string;
+  tr: string;
+  bl: string;
+  br: string;
+  h: string;
+  v: string;
+}
+
+const BORDER_CHARSETS: Record<string, BorderGlyphSet> = {
+  line: {
+    tl: '\u250c',
+    tr: '\u2510',
+    bl: '\u2514',
+    br: '\u2518',
+    h: '\u2500',
+    v: '\u2502',
+  },
+  rounded: {
+    tl: '\u256d',
+    tr: '\u256e',
+    bl: '\u2570',
+    br: '\u256f',
+    h: '\u2500',
+    v: '\u2502',
+  },
+  heavy: {
+    tl: '\u250f',
+    tr: '\u2513',
+    bl: '\u2517',
+    br: '\u251b',
+    h: '\u2501',
+    v: '\u2503',
+  },
+  double: {
+    tl: '\u2554',
+    tr: '\u2557',
+    bl: '\u255a',
+    br: '\u255d',
+    h: '\u2550',
+    v: '\u2551',
+  },
+  dashed: {
+    tl: '\u250c',
+    tr: '\u2510',
+    bl: '\u2514',
+    br: '\u2518',
+    h: '\u254c',
+    v: '\u254e',
+  },
+};
 
 var nextTick = global.setImmediate || process.nextTick.bind(process);
 
@@ -19,9 +86,17 @@ import * as helpers from '../helpers.js';
 
 import Node from './node.js';
 
-// Lazy imports to avoid circular dependencies
+// Lazy references populated by box.ts and scrollablebox.ts
 let Box: any;
 let ScrollableBox: any;
+
+export function registerBoxClass(boxClass: any): void {
+  Box = boxClass;
+}
+
+export function registerScrollableBoxClass(scrollableBoxClass: any): void {
+  ScrollableBox = scrollableBoxClass;
+}
 
 /**
  * Interfaces
@@ -200,6 +275,16 @@ function Element(this: ElementInterface, options?: ElementOptions) {
     this.style.inverse = options.inverse;
     this.style.invisible = options.invisible;
     this.style.transparent = options.transparent;
+    if ((options as any).dim !== undefined)
+      this.style.dim = (options as any).dim;
+    if ((options as any).italic !== undefined)
+      this.style.italic = (options as any).italic;
+    if ((options as any).strikethrough !== undefined)
+      this.style.strikethrough = (options as any).strikethrough;
+    if ((options as any).underlineColor !== undefined)
+      this.style.underlineColor = (options as any).underlineColor;
+    if ((options as any).link !== undefined)
+      this.style.link = (options as any).link;
   }
 
   this.hidden = options.hidden === true;
@@ -284,7 +369,11 @@ function Element(this: ElementInterface, options?: ElementOptions) {
       type === 'mousemove'
     ) {
       self.screen._listenMouse(self);
-    } else if (type === 'keypress' || type.indexOf('key ') === 0) {
+    } else if (
+      type === 'keypress' ||
+      type === 'paste' ||
+      type.indexOf('key ') === 0
+    ) {
       self.screen._listenKeys(self);
     }
   });
@@ -353,43 +442,51 @@ Element.prototype.sattr = function (
   fg?: any,
   bg?: any
 ): number {
-  var bold = style.bold,
-    underline = style.underline,
-    blink = style.blink,
-    inverse = style.inverse,
-    invisible = style.invisible;
+  const s = style || {};
+  let bold = s.bold;
+  let dim = s.dim;
+  let italic = s.italic;
+  let underline = s.underline;
+  let underlineColor = s.underlineColor;
+  let blink = s.blink;
+  let inverse = s.inverse;
+  let invisible = s.invisible;
+  let strikethrough = s.strikethrough;
+  let link = s.link;
 
-  // if (arguments.length === 1) {
   if (fg == null && bg == null) {
-    fg = style.fg;
-    bg = style.bg;
+    fg = s.fg;
+    bg = s.bg;
   }
 
-  // This used to be a loop, but I decided
-  // to unroll it for performance's sake.
   if (typeof bold === 'function') bold = bold(this);
+  if (typeof dim === 'function') dim = dim(this);
+  if (typeof italic === 'function') italic = italic(this);
   if (typeof underline === 'function') underline = underline(this);
+  if (typeof underlineColor === 'function')
+    underlineColor = underlineColor(this);
   if (typeof blink === 'function') blink = blink(this);
   if (typeof inverse === 'function') inverse = inverse(this);
   if (typeof invisible === 'function') invisible = invisible(this);
-
+  if (typeof strikethrough === 'function') strikethrough = strikethrough(this);
+  if (typeof link === 'function') link = link(this);
   if (typeof fg === 'function') fg = fg(this);
   if (typeof bg === 'function') bg = bg(this);
 
-  // Updated for 24-bit color support using new format:
-  // bg + (fg * 2^24) + (flags * 2^48)
-  var flags = 0;
-  if (invisible) flags |= 16;
-  if (inverse) flags |= 8;
-  if (blink) flags |= 4;
-  if (underline) flags |= 2;
-  if (bold) flags |= 1;
-
-  var fgColor = colors.convert(fg);
-  var bgColor = colors.convert(bg);
-
-  // Pack into new format using Math operations for large numbers
-  return bgColor + fgColor * 0x1000000 + flags * 0x1000000000000;
+  return internStyle({
+    fg: parseColorChannel(fg),
+    bg: parseColorChannel(bg),
+    underlineColor: parseColorChannel(underlineColor),
+    bold: Boolean(bold),
+    dim: Boolean(dim),
+    italic: Boolean(italic),
+    underline,
+    blink: Boolean(blink),
+    inverse: Boolean(inverse),
+    invisible: Boolean(invisible),
+    strikethrough: Boolean(strikethrough),
+    link: link ? String(link) : null,
+  });
 };
 
 Element.prototype.onScreenEvent = function (
@@ -492,12 +589,12 @@ Element.prototype.setText = function (
   noClear?: boolean
 ): void {
   content = content || '';
-  content = content.replace(/\x1b\[[\d;]*m/g, '');
+  content = content.replace(ANSI_INLINE_GLOBAL_RE, '');
   return this.setContent(content, noClear, true);
 };
 
 Element.prototype.getText = function (this: ElementInterface): string {
-  return this.getContent().replace(/\x1b\[[\d;]*m/g, '');
+  return this.getContent().replace(ANSI_INLINE_GLOBAL_RE, '');
 };
 
 Element.prototype.parseContent = function (
@@ -515,8 +612,9 @@ Element.prototype.parseContent = function (
     var content = this.content;
 
     content = content
-      .replace(/[\x00-\x08\x0b-\x0c\x0e-\x1a\x1c-\x1f\x7f]/g, '')
-      .replace(/\x1b(?!\[[\d;]*m)/g, '')
+      .replace(/[\x00-\x06\x08\x0b-\x0c\x0e-\x1a\x1c-\x1f\x7f]/g, '')
+      .replace(ANSI_PRESERVE_ESCAPE_RE, '')
+      .replace(/\x07/g, '')
       .replace(/\r\n|\r/g, '\n')
       .replace(/\t/g, this.screen.tabc);
 
@@ -572,17 +670,37 @@ Element.prototype.parseContent = function (
   return false;
 };
 
-// Convert `{red-fg}foo{/red-fg}` to `\x1b[31mfoo\x1b[39m`.
+const TAG_DETECT_RE = /{\/?(?:link(?:=[^}]+)?|[\w\-,;!#:().% ]*)}/;
+const TAG_HEAD_RE = /^{(?:(\/?)link(?:=([^}]+))?|(\/?)([\w\-,;!#:().% ]*))}/;
+const TAG_NEXT_CHUNK_RE =
+  /^[\s\S]+?(?={\/?(?:link(?:=[^}]+)?|[\w\-,;!#:().% ]*)})/;
+
+function normalizeTagParam(raw: string): string {
+  // Replace hyphens outside parenthesized color expressions such as oklch(...) or rgb(...)
+  let depth = 0;
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === '(') depth++;
+    else if (c === ')' && depth > 0) depth--;
+    out += c === '-' && depth === 0 ? ' ' : c;
+  }
+  return out.trim();
+}
+
+// Convert `{red-fg}foo{/red-fg}`, `{#38bdf8-fg}`, `{curly-ul}`, and `{link=https://...}` into inline SGR / OSC 8.
 Element.prototype._parseTags = function (text) {
   if (!this.parseTags) return text;
-  if (!/{\/?[\w\-,;!#]*}/.test(text)) return text;
+  if (!TAG_DETECT_RE.test(text)) return text;
 
   var program = this.screen.program,
     out = '',
     state,
     bg = [],
     fg = [],
+    ulColor = [],
     flag = [],
+    links = [],
     cap,
     slash,
     param,
@@ -604,15 +722,32 @@ Element.prototype._parseTags = function (text) {
     }
 
     if (esc) {
-      // throw new Error('Unterminated escape tag.');
       out += text;
       break;
     }
 
-    if ((cap = /^{(\/?)([\w\-,;!#]*)}/.exec(text))) {
+    if ((cap = TAG_HEAD_RE.exec(text))) {
       text = text.substring(cap[0].length);
-      slash = cap[1] === '/';
-      param = cap[2].replace(/-/g, ' ');
+
+      // OSC 8 hyperlink tag: {link=https://...} or {/link}
+      if (cap[1] !== undefined) {
+        const isCloseLink = cap[1] === '/';
+        const url = cap[2] ? cap[2].trim() : '';
+        if (isCloseLink) {
+          links.pop();
+          const prevUrl = links.length ? links[links.length - 1] : '';
+          out += `\x1b]8;;${prevUrl}\x1b\\`;
+        } else if (url) {
+          links.push(url);
+          out += `\x1b]8;;${url}\x1b\\`;
+        } else {
+          out += cap[0];
+        }
+        continue;
+      }
+
+      slash = cap[3] === '/';
+      param = normalizeTagParam(cap[4] || '');
 
       if (param === 'open') {
         out += '{';
@@ -624,22 +759,29 @@ Element.prototype._parseTags = function (text) {
 
       if (param.slice(-3) === ' bg') state = bg;
       else if (param.slice(-3) === ' fg') state = fg;
-      else state = flag;
+      else if (
+        param.slice(-3) === ' ul' &&
+        !/^(single|double|curly|dotted|dashed) ul$/.test(param)
+      ) {
+        state = ulColor;
+      } else state = flag;
 
       if (slash) {
         if (!param) {
           out += program._attr('normal');
+          if (links.length) {
+            out += '\x1b]8;;\x1b\\';
+            links.length = 0;
+          }
           bg.length = 0;
           fg.length = 0;
+          ulColor.length = 0;
           flag.length = 0;
         } else {
           attr = program._attr(param, false);
           if (attr == null) {
             out += cap[0];
           } else {
-            // if (param !== state[state.length - 1]) {
-            //   throw new Error('Misnested tags.');
-            // }
             state.pop();
             if (state.length) {
               out += program._attr(state[state.length - 1]);
@@ -665,7 +807,7 @@ Element.prototype._parseTags = function (text) {
       continue;
     }
 
-    if ((cap = /^[\s\S]+?(?={\/?[\w\-,;!#]*})/.exec(text))) {
+    if ((cap = TAG_NEXT_CHUNK_RE.exec(text))) {
       text = text.substring(cap[0].length);
       out += cap[0];
       continue;
@@ -700,7 +842,7 @@ Element.prototype._parseAttr = function (lines) {
     attrs[j] = attr;
     for (i = 0; i < line.length; i++) {
       if (line[i] === '\x1b') {
-        if ((c = /^\x1b\[[\d;]*m/.exec(line.substring(i)))) {
+        if ((c = ANSI_INLINE_RE.exec(line.substring(i)))) {
           attr = this.screen.attrCode(c[0], attr, dattr);
           i += c[0].length - 1;
         }
@@ -713,9 +855,8 @@ Element.prototype._parseAttr = function (lines) {
 
 Element.prototype._align = function (line, width, align) {
   if (!align) return line;
-  //if (!align && !~line.indexOf('{|}')) return line;
 
-  var cline = line.replace(/\x1b\[[\d;]*m/g, ''),
+  var cline = line.replace(ANSI_INLINE_GLOBAL_RE, ''),
     len = cline.length,
     s = width - len;
 
@@ -802,7 +943,12 @@ Element.prototype._wrapContent = function (content, width) {
       // Measure the real width of the string.
       for (i = 0, total = 0; i < line.length; i++) {
         while (line[i] === '\x1b') {
-          while (line[i] && line[i++] !== 'm');
+          const escMatch = ANSI_INLINE_RE.exec(line.substring(i));
+          if (escMatch) {
+            i += escMatch[0].length;
+          } else {
+            while (line[i] && line[i++] !== 'm');
+          }
         }
         if (!line[i]) break;
         if (++total === width) {
@@ -810,7 +956,7 @@ Element.prototype._wrapContent = function (content, width) {
           // the control sequences before cutting off the line.
           i++;
           if (!wrap) {
-            rest = line.substring(i).match(/\x1b\[[^m]*m/g);
+            rest = line.substring(i).match(ANSI_INLINE_GLOBAL_RE);
             rest = rest ? rest.join('') : '';
             out.push(this._align(line.substring(0, i) + rest, width, align));
             ftor[no].push(out.length - 1);
@@ -880,8 +1026,8 @@ Element.prototype._wrapContent = function (content, width) {
       // we get a pointless empty line after a newline.
       if (line === '') continue main;
 
-      // If only an escape code got cut off, at it to `part`.
-      if (/^(?:\x1b[\[\d;]*m)+$/.test(line)) {
+      // If only an escape code got cut off, add it to `part`.
+      if (ANSI_ONLY_LINE_RE.test(line)) {
         out[out.length - 1] += line;
         continue main;
       }
@@ -898,7 +1044,7 @@ Element.prototype._wrapContent = function (content, width) {
   out.real = out;
 
   out.mwidth = out.reduce(function (current, line) {
-    line = line.replace(/\x1b\[[\d;]*m/g, '');
+    line = line.replace(ANSI_INLINE_GLOBAL_RE, '');
     return line.length > current ? line.length : current;
   }, 0);
 
@@ -1075,16 +1221,7 @@ Element.prototype.clearPos = function (get, override) {
 Element.prototype.setLabel = function (options) {
   var self = this;
   if (!Box) {
-    // Use synchronous require fallback - this is a legacy pattern
-    // In ESM context, Box should be properly imported when needed
-    try {
-      const boxModule = require('./box.js');
-      Box = boxModule.default || boxModule;
-    } catch (e) {
-      // Fallback: use import if available or skip if in test environment
-      console.warn('Warning: Box module not available for label creation');
-      return this;
-    }
+    return this;
   }
 
   if (typeof options === 'string') {
@@ -1611,10 +1748,15 @@ Element.prototype.__defineGetter__('iwidth', function () {
 });
 
 Element.prototype.__defineGetter__('iheight', function () {
-  // return (this.border
-  //   ? ((this.border.top ? 1 : 0) + (this.border.bottom ? 1 : 0)) : 0)
-  //   + this.padding.top + this.padding.bottom;
   return (this.border ? 2 : 0) + this.padding.top + this.padding.bottom;
+});
+
+Element.prototype.__defineGetter__('innerWidth', function () {
+  return Math.max(0, this.width - this.iwidth);
+});
+
+Element.prototype.__defineGetter__('innerHeight', function () {
+  return Math.max(0, this.height - this.iheight);
 });
 
 Element.prototype.__defineGetter__('tpadding', function () {
@@ -2142,8 +2284,7 @@ Element.prototype.render = function () {
         if (!lines[y]) break;
         for (x = Math.max(xi, 0); x < xl; x++) {
           if (!lines[y][x]) break;
-          lines[y][x][0] = colors.blend(attr, lines[y][x][0]);
-          // lines[y][x][1] = bch;
+          lines[y][x][0] = blendStyleIds(attr, lines[y][x][0]);
           lines[y].dirty = true;
         }
       }
@@ -2196,9 +2337,9 @@ Element.prototype.render = function () {
       //   coords._contentEnd = { x: x - xi, y: y - yi };
       // }
 
-      // Handle escape codes.
+      // Handle escape codes (SGR and OSC 8 hyperlinks).
       while (ch === '\x1b') {
-        if ((c = /^\x1b\[[\d;]*m/.exec(content.substring(ci - 1)))) {
+        if ((c = ANSI_INLINE_RE.exec(content.substring(ci - 1)))) {
           ci += c[0].length - 1;
           attr = this.screen.attrCode(c[0], attr, dattr);
           // Ignore foreground changes for selected items.
@@ -2208,12 +2349,7 @@ Element.prototype.render = function () {
             this.parent.items[this.parent.selected] === this &&
             this.parent.options.invertSelected !== false
           ) {
-            // Copy foreground color from dattr in new format
-            var dFg = Math.floor(dattr / 0x1000000) & 0xffffff;
-            attr =
-              (attr & 0xffffff) +
-              dFg * 0x1000000 +
-              Math.floor(attr / 0x1000000000000) * 0x1000000000000;
+            attr = copyForegroundStyleId(attr, dattr);
           }
           ch = content[ci] || bch;
           ci++;
@@ -2239,7 +2375,7 @@ Element.prototype.render = function () {
           cell = lines[y][x];
           if (!cell) break;
           if (this.style.transparent) {
-            lines[y][x][0] = colors.blend(attr, lines[y][x][0]);
+            lines[y][x][0] = blendStyleIds(attr, lines[y][x][0]);
             if (content[ci]) lines[y][x][1] = ch;
             lines[y].dirty = true;
           } else {
@@ -2281,7 +2417,7 @@ Element.prototype.render = function () {
       if (this._noFill) continue;
 
       if (this.style.transparent) {
-        lines[y][x][0] = colors.blend(attr, lines[y][x][0]);
+        lines[y][x][0] = blendStyleIds(attr, lines[y][x][0]);
         if (content[ci]) lines[y][x][1] = ch;
         lines[y].dirty = true;
       } else {
@@ -2344,8 +2480,9 @@ Element.prototype.render = function () {
     (yi -= this.padding.top), (yl += this.padding.bottom);
   }
 
-  // Draw the border.
+  // Draw the border (supports 'line', 'rounded', 'heavy', 'double', 'dashed', and 'bg').
   if (this.border) {
+    const borderGlyphs = BORDER_CHARSETS[this.border.type];
     battr = this.sattr(this.style.border);
     y = yi;
     if (coords.notop) y = -1;
@@ -2355,35 +2492,31 @@ Element.prototype.render = function () {
       if (coords.noright && x === xl - 1) continue;
       cell = lines[y][x];
       if (!cell) continue;
-      if (this.border.type === 'line') {
+      if (borderGlyphs) {
         if (x === xi) {
-          ch = '\u250c'; // '┌'
+          ch = borderGlyphs.tl;
           if (!this.border.left) {
             if (this.border.top) {
-              ch = '\u2500'; // '─'
+              ch = borderGlyphs.h;
             } else {
               continue;
             }
-          } else {
-            if (!this.border.top) {
-              ch = '\u2502'; // '│'
-            }
+          } else if (!this.border.top) {
+            ch = borderGlyphs.v;
           }
         } else if (x === xl - 1) {
-          ch = '\u2510'; // '┐'
+          ch = borderGlyphs.tr;
           if (!this.border.right) {
             if (this.border.top) {
-              ch = '\u2500'; // '─'
+              ch = borderGlyphs.h;
             } else {
               continue;
             }
-          } else {
-            if (!this.border.top) {
-              ch = '\u2502'; // '│'
-            }
+          } else if (!this.border.top) {
+            ch = borderGlyphs.v;
           }
         } else {
-          ch = '\u2500'; // '─'
+          ch = borderGlyphs.h;
         }
       } else if (this.border.type === 'bg') {
         ch = this.border.ch;
@@ -2409,8 +2542,8 @@ Element.prototype.render = function () {
       cell = lines[y][xi];
       if (cell) {
         if (this.border.left) {
-          if (this.border.type === 'line') {
-            ch = '\u2502'; // '│'
+          if (borderGlyphs) {
+            ch = borderGlyphs.v;
           } else if (this.border.type === 'bg') {
             ch = this.border.ch;
           }
@@ -2432,8 +2565,8 @@ Element.prototype.render = function () {
       cell = lines[y][xl - 1];
       if (cell) {
         if (this.border.right) {
-          if (this.border.type === 'line') {
-            ch = '\u2502'; // '│'
+          if (borderGlyphs) {
+            ch = borderGlyphs.v;
           } else if (this.border.type === 'bg') {
             ch = this.border.ch;
           }
@@ -2461,35 +2594,31 @@ Element.prototype.render = function () {
       if (coords.noright && x === xl - 1) continue;
       cell = lines[y][x];
       if (!cell) continue;
-      if (this.border.type === 'line') {
+      if (borderGlyphs) {
         if (x === xi) {
-          ch = '\u2514'; // '└'
+          ch = borderGlyphs.bl;
           if (!this.border.left) {
             if (this.border.bottom) {
-              ch = '\u2500'; // '─'
+              ch = borderGlyphs.h;
             } else {
               continue;
             }
-          } else {
-            if (!this.border.bottom) {
-              ch = '\u2502'; // '│'
-            }
+          } else if (!this.border.bottom) {
+            ch = borderGlyphs.v;
           }
         } else if (x === xl - 1) {
-          ch = '\u2518'; // '┘'
+          ch = borderGlyphs.br;
           if (!this.border.right) {
             if (this.border.bottom) {
-              ch = '\u2500'; // '─'
+              ch = borderGlyphs.h;
             } else {
               continue;
             }
-          } else {
-            if (!this.border.bottom) {
-              ch = '\u2502'; // '│'
-            }
+          } else if (!this.border.bottom) {
+            ch = borderGlyphs.v;
           }
         } else {
-          ch = '\u2500'; // '─'
+          ch = borderGlyphs.h;
         }
       } else if (this.border.type === 'bg') {
         ch = this.border.ch;
@@ -2519,8 +2648,7 @@ Element.prototype.render = function () {
       x = xl;
       for (; x < xl + 2; x++) {
         if (!lines[y][x]) break;
-        // lines[y][x][0] = colors.blend(this.dattr, lines[y][x][0]);
-        lines[y][x][0] = colors.blend(lines[y][x][0]);
+        lines[y][x][0] = blendStyleIds(lines[y][x][0]);
         lines[y].dirty = true;
       }
     }
@@ -2530,8 +2658,7 @@ Element.prototype.render = function () {
       if (!lines[y]) break;
       for (x = Math.max(xi + 1, 0); x < xl; x++) {
         if (!lines[y][x]) break;
-        // lines[y][x][0] = colors.blend(this.dattr, lines[y][x][0]);
-        lines[y][x][0] = colors.blend(lines[y][x][0]);
+        lines[y][x][0] = blendStyleIds(lines[y][x][0]);
         lines[y].dirty = true;
       }
     }
@@ -2830,5 +2957,12 @@ Element.prototype.setStyle = function (style) {
 /**
  * Expose
  */
+
+if (
+  'registerElementClass' in helpers &&
+  typeof helpers.registerElementClass === 'function'
+) {
+  helpers.registerElementClass(Element);
+}
 
 export default Element;

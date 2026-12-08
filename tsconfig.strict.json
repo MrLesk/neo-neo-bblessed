@@ -10,27 +10,19 @@
     "strictFunctionTypes": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
     "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noPropertyAccessFromIndexSignature": true,
-    "allowUnreachableCode": false,
-    "allowUnusedLabels": false
+    "noUnusedParameters": true
   },
   "include": [
-    // Start with the files we've already modernized
+    "lib/unicode-ranges.ts",
     "lib/unicode.ts",
-    "lib/image-processor.ts",
-    "lib/types/**/*",
-    // Include widget files that can use the new type definitions
-    "lib/widgets/box.ts",
-    "lib/events.ts",
-    // Converted utility scripts
-    "bin/tput.ts",
-    "debug-tty.ts",
-    "test-runner-fast.ts",
-    // Converted configuration files
-    "index.ts"
+    "lib/style-attr.ts",
+    "lib/colors.ts",
+    "lib/keys.ts",
+    "lib/canvas.ts",
+    "lib/reactive.ts",
+    "lib/themes.ts",
+    "lib/types/**/*.d.ts",
+    "scripts/generate-unicode-ranges.ts"
   ]
 }

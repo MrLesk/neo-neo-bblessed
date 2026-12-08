@@ -62,9 +62,14 @@ NodeEventEmitter.prototype.removeListener = function (
   const handler = this._events[type];
   if (!handler) return;
 
-  if (typeof handler === 'function' || (handler as Listener[])?.length === 1) {
-    delete this._events[type];
-    this._emit('removeListener', [type, listener]);
+  if (typeof handler === 'function') {
+    if (
+      handler === listener ||
+      (handler as ListenerWithOriginal).listener === listener
+    ) {
+      delete this._events[type];
+      this._emit('removeListener', [type, listener]);
+    }
     return;
   }
 
@@ -72,6 +77,9 @@ NodeEventEmitter.prototype.removeListener = function (
   for (let i = 0; i < handlers.length; i++) {
     if (handlers[i] === listener || handlers[i]?.listener === listener) {
       handlers.splice(i, 1);
+      if (handlers.length === 0) {
+        delete this._events[type];
+      }
       this._emit('removeListener', [type, listener]);
       return;
     }
@@ -144,7 +152,7 @@ NodeEventEmitter.prototype._emit = function (
     return handler?.apply(this, args);
   }
 
-  const handlers = handler as Listener[];
+  const handlers = (handler as Listener[]).slice();
   for (let i = 0; i < handlers.length; i++) {
     if (handlers[i]?.apply(this, args) === false) {
       ret = false;

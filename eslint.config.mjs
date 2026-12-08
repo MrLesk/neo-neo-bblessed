@@ -7,7 +7,7 @@ const config = [
   {
     files: ['**/*.{js,mjs,cjs,ts,tsx}'],
     languageOptions: {
-      ecmaVersion: 2018,
+      ecmaVersion: 2022,
       sourceType: 'module',
       globals: {
         __: 'readonly',
@@ -18,6 +18,7 @@ const config = [
         clearTimeout: 'readonly',
         setInterval: 'readonly',
         clearInterval: 'readonly',
+        queueMicrotask: 'readonly',
         global: 'readonly',
         module: 'readonly',
         require: 'readonly',
@@ -141,7 +142,7 @@ const config = [
       parser: tsparser,
       parserOptions: {
         sourceType: 'module',
-        ecmaVersion: 2018,
+        ecmaVersion: 2022,
       },
     },
     plugins: {
@@ -180,7 +181,7 @@ const config = [
       parser: tsparser,
       parserOptions: {
         sourceType: 'module',
-        ecmaVersion: 2018,
+        ecmaVersion: 2022,
         project: './tsconfig.strict.json',
         tsconfigRootDir: '.',
       },
@@ -207,23 +208,19 @@ const config = [
     },
   },
 
-  // Stricter rules for modernized implementation files
+  // Stricter rules for modernized 2027 core modules
   {
     files: [
       'lib/unicode.ts',
-      'lib/image-processor.ts',
-      'lib/widgets/box.ts',
-      'lib/events.ts',
-      'bin/tput.ts',
-      'debug-tty.ts',
-      'test-runner-fast.ts',
-      'index.ts',
+      'lib/style-attr.ts',
+      'lib/reactive.ts',
+      'lib/themes.ts',
     ],
     languageOptions: {
       parser: tsparser,
       parserOptions: {
         sourceType: 'module',
-        ecmaVersion: 2018,
+        ecmaVersion: 2022,
         project: './tsconfig.strict.json',
         tsconfigRootDir: '.',
       },

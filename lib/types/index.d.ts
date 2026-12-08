@@ -26,26 +26,55 @@ export interface Padding {
   bottom?: number;
 }
 
+export type BorderType =
+  | 'line'
+  | 'rounded'
+  | 'heavy'
+  | 'double'
+  | 'dashed'
+  | 'ascii'
+  | 'bg'
+  | string;
+
 export interface Border {
-  type?: string;
-  fg?: string;
-  bg?: string;
+  type?: BorderType;
+  fg?: string | number;
+  bg?: string | number;
   ch?: string;
   top?: boolean | string;
   left?: boolean | string;
   right?: boolean | string;
   bottom?: boolean | string;
+  [key: string]: any;
 }
 
 export interface Style {
-  fg?: string;
-  bg?: string;
-  bold?: boolean;
-  underline?: boolean;
-  blink?: boolean;
-  inverse?: boolean;
-  invisible?: boolean;
+  fg?: string | number | ((el?: any) => string | number);
+  bg?: string | number | ((el?: any) => string | number);
+  bold?: boolean | ((el?: any) => boolean);
+  dim?: boolean | ((el?: any) => boolean);
+  italic?: boolean | ((el?: any) => boolean);
+  underline?:
+    | boolean
+    | 'single'
+    | 'double'
+    | 'curly'
+    | 'dotted'
+    | 'dashed'
+    | ((el?: any) => any);
+  underlineColor?: string | number | ((el?: any) => string | number);
+  blink?: boolean | ((el?: any) => boolean);
+  inverse?: boolean | ((el?: any) => boolean);
+  invisible?: boolean | ((el?: any) => boolean);
+  strikethrough?: boolean | ((el?: any) => boolean);
+  link?: string | null | ((el?: any) => string | null);
   transparent?: boolean;
+  border?: Style;
+  label?: Style;
+  focus?: Style;
+  hover?: Style;
+  scrollbar?: Style;
+  track?: Style;
   [key: string]: any;
 }
 
@@ -79,11 +108,11 @@ export interface NodeOptions {
 }
 
 export interface NodeInterface extends EventEmitterInterface {
-  readonly type: string;
+  type: string;
   options: NodeOptions;
   screen: ScreenInterface;
-  parent: NodeInterface | null;
-  children: NodeInterface[];
+  parent: any;
+  children: any[];
   data: { [key: string]: any };
   uid: number;
   index: number;
@@ -111,7 +140,7 @@ export interface NodeInterface extends EventEmitterInterface {
 
 export interface ElementOptions extends NodeOptions, Position {
   style?: Style;
-  border?: Border;
+  border?: Border | BorderType | false;
   padding?: Padding | number;
   margin?: Padding | number;
   content?: string;
@@ -144,6 +173,8 @@ export interface ElementInterface extends NodeInterface {
   // Inner dimensions (excluding border/padding)
   iwidth: number;
   iheight: number;
+  innerWidth: number;
+  innerHeight: number;
   ileft: number;
   iright: number;
   itop: number;
@@ -160,48 +191,59 @@ export interface ElementInterface extends NodeInterface {
   hidden: boolean;
   visible: boolean;
   style: Style;
-  border?: Border;
-  padding?: Padding;
-  margin?: Padding;
+  border?: Border | any;
+  padding?: Padding | any;
+  margin?: Padding | any;
 
   // Focus state
   focused: boolean;
 
   // Core methods
-  hide(): ElementInterface;
-  show(): ElementInterface;
-  toggle(): ElementInterface;
-  focus(): ElementInterface;
-  blur(): ElementInterface;
+  hide(): any;
+  show(): any;
+  toggle(): any;
+  focus(): any;
+  blur(): any;
+  setFront(): void;
+  setBack(): void;
+  setLabel(options: string | { text: string; side?: string }): void;
+  removeLabel(): void;
+  setHover(options: string | { text: string }): void;
+  removeHover(): void;
 
   // Content methods
-  setContent(content: string): ElementInterface;
+  setContent(content: string, noClear?: boolean, noTags?: boolean): any;
   getContent(): string;
-  setText(content: string): ElementInterface;
+  setText(content: string, noClear?: boolean): any;
   getText(): string;
-  insertText(text: string, attr?: any): ElementInterface;
-  deleteText(start: number, end: number): ElementInterface;
+  insertText(text: string, attr?: any): any;
+  deleteText(start: number, end: number): any;
 
   // Rendering
   render(): any;
+  _render(): any;
+  parseContent(noTags?: boolean): any;
+  _getCoords(get?: boolean, noscroll?: boolean): any;
   clearPos(get?: boolean): any;
-  lpos: any;
+  lpos?: any;
 
   // Positioning
   enableMouse(): void;
   enableKeys(): void;
   enableInput(): void;
   onScreenEvent(type: string, listener: Function): void;
+  onceScreenEvent?(type: string, listener: Function): void;
   removeScreenEvent(type: string, listener: Function): void;
   free(): void;
-  kill(): void;
+  kill?(): void;
   destroy(): void;
 
   // Screenshot
   screenshot(xi?: number, xl?: number, yi?: number, yl?: number): string;
 
   // Style methods
-  sattr(style: Style): number;
+  sattr(style?: Style, fg?: any, bg?: any): number;
+  [key: string]: any;
 }
 
 // ==============================================
@@ -261,8 +303,17 @@ export interface ProgramInterface extends EventEmitterInterface {
   cursorPos(): { x: number; y: number };
   hideCursor(): boolean;
   showCursor(): boolean;
-  saveCursor(): boolean;
-  restoreCursor(): boolean;
+  saveCursor(key?: string): any;
+  restoreCursor(key?: string, hide?: boolean): any;
+  lsaveCursor(key?: string): void;
+  lrestoreCursor(key?: string, hide?: boolean): void;
+  copyToClipboard(text: string): boolean;
+  enableBracketedPaste(): any;
+  disableBracketedPaste(): any;
+  enableKittyKeyboard(flags?: number): any;
+  disableKittyKeyboard(): any;
+  enableSyncOutput(): any;
+  disableSyncOutput(): any;
 
   // Screen control
   alternateBuffer(): boolean;
@@ -283,6 +334,7 @@ export interface ProgramInterface extends EventEmitterInterface {
 
   // Cleanup
   destroy(): void;
+  [key: string]: any;
 }
 
 // ==============================================
@@ -312,14 +364,22 @@ export interface ScreenOptions extends ElementOptions {
 
 export interface ScreenInterface extends ElementInterface {
   program: ProgramInterface;
+  autoPadding: boolean;
+  fullUnicode: boolean;
+  dockBorders?: boolean;
+  colorDepth: 'truecolor' | '256' | '16' | 'mono';
+  syncOutput: boolean;
+  theme: any;
 
   // Focus management
-  focused: ElementInterface | null;
+  focused: any;
   grabKeys: boolean;
   lockKeys: boolean;
 
   // Screen state
   title: string;
+  cols: number;
+  rows: number;
 
   // Rendering
   lines: any[][];
@@ -327,9 +387,31 @@ export interface ScreenInterface extends ElementInterface {
 
   // Methods
   render(): void;
+  requestRender(): void;
+  flushRender(): void;
+  setTheme(theme: any): void;
   draw(start: number, end: number): void;
-  alloc(): void;
+  alloc(dirty?: boolean): void;
   realloc(): void;
+  cleanSides(el: any): boolean;
+  deleteLine(n: number, y: number, top: number, bottom: number): void;
+  insertLine(n: number, y: number, top: number, bottom: number): void;
+  fillRegion(
+    attr: number,
+    ch: string,
+    xi: number,
+    xl: number,
+    yi: number,
+    yl: number,
+    override?: boolean
+  ): void;
+  clearRegion(
+    xi: number,
+    xl: number,
+    yi: number,
+    yl: number,
+    override?: boolean
+  ): void;
 
   // Focus methods
   saveFocus(): ElementInterface | null;
@@ -377,7 +459,7 @@ export interface ScreenInterface extends ElementInterface {
     yl?: number,
     term?: any
   ): string;
-  copyToClipboard(text: string): void;
+  copyToClipboard(text: string): boolean;
   cursorShape(shape: string, blink?: boolean): boolean;
   cursorColor(color: string): boolean;
   cursorReset(): boolean;
@@ -387,4 +469,5 @@ export interface ScreenInterface extends ElementInterface {
 
   // Warnings
   _exceptionHandler: Function;
+  [key: string]: any;
 }

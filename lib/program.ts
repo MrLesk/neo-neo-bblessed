@@ -17,6 +17,8 @@ import fs from 'fs';
 
 import Tput from './tput.js';
 import * as colors from './colors.js';
+import * as keys from './keys.js';
+import { parseColorChannel } from './style-attr.js';
 var slice = Array.prototype.slice;
 
 var nextTick = global.setImmediate || process.nextTick.bind(process);
@@ -419,7 +421,7 @@ Program.prototype.listen = function (this: ProgramInterface): void {
   this.on(
     'newListener',
     (this._newHandler = function fn(type) {
-      if (type === 'keypress' || type === 'mouse') {
+      if (type === 'keypress' || type === 'mouse' || type === 'paste') {
         self.removeListener('newListener', fn);
         if (self.input.setRawMode && !self.input.isRaw) {
           self.input.setRawMode(true);
@@ -446,8 +448,7 @@ Program.prototype.listen = function (this: ProgramInterface): void {
 };
 
 Program.prototype._listenInput = function (this: ProgramInterface): void {
-  var keys = require('./keys'),
-    self = this;
+  var self = this;
 
   // Input
   if (this.input && typeof this.input.on === 'function') {
@@ -489,6 +490,16 @@ Program.prototype._listenInput = function (this: ProgramInterface): void {
           if (program.input !== self.input) return;
           program.emit('keypress', ch, key);
           program.emit('key ' + name, ch, key);
+        });
+      })
+    );
+
+    this.input.on(
+      'paste',
+      (this.input._pasteHandler = function (text) {
+        Program.instances.forEach(function (program) {
+          if (program.input !== self.input) return;
+          program.emit('paste', text);
         });
       })
     );
@@ -577,12 +588,15 @@ Program.prototype.destroy = function () {
     if (this.input._blessedInput === 0) {
       if (typeof this.input.removeListener === 'function') {
         this.input.removeListener('keypress', this.input._keypressHandler);
+        this.input.removeListener('paste', this.input._pasteHandler);
         this.input.removeListener('data', this.input._dataHandler);
       } else if (typeof this.input.off === 'function') {
         this.input.off('keypress', this.input._keypressHandler);
+        this.input.off('paste', this.input._pasteHandler);
         this.input.off('data', this.input._dataHandler);
       }
       delete this.input._keypressHandler;
+      delete this.input._pasteHandler;
       delete this.input._dataHandler;
 
       if (this.input.setRawMode) {
@@ -826,6 +840,12 @@ Program.prototype._bindMouse = function (s, buf) {
     }
 
     self.emit('mouse', key);
+    if (s.length > parts[0].length) {
+      self._bindMouse(
+        s.slice(parts[0].length),
+        Buffer.isBuffer(buf) ? buf.subarray(6) : buf
+      );
+    }
 
     return;
   }
@@ -907,6 +927,12 @@ Program.prototype._bindMouse = function (s, buf) {
     }
 
     self.emit('mouse', key);
+    if (s.length > parts[0].length) {
+      self._bindMouse(
+        s.slice(parts[0].length),
+        Buffer.isBuffer(buf) ? buf.subarray(parts[0].length) : buf
+      );
+    }
 
     return;
   }
@@ -971,6 +997,12 @@ Program.prototype._bindMouse = function (s, buf) {
     }
 
     self.emit('mouse', key);
+    if (s.length > parts[0].length) {
+      self._bindMouse(
+        s.slice(parts[0].length),
+        Buffer.isBuffer(buf) ? buf.subarray(parts[0].length) : buf
+      );
+    }
 
     return;
   }
@@ -1041,112 +1073,12 @@ Program.prototype._bindMouse = function (s, buf) {
   }
 };
 
-// gpm support for linux vc
-Program.prototype.enableGpm = function () {
-  var self = this;
-  var gpmclient = require('./gpmclient');
-
-  if (this.gpm) return;
-
-  this.gpm = gpmclient();
-
-  this.gpm.on('btndown', function (btn, modifier, x, y) {
-    x--, y--;
-
-    var key = {
-      name: 'mouse',
-      type: 'GPM',
-      action: 'mousedown',
-      button: self.gpm.ButtonName(btn),
-      raw: [btn, modifier, x, y],
-      x: x,
-      y: y,
-      shift: self.gpm.hasShiftKey(modifier),
-      meta: self.gpm.hasMetaKey(modifier),
-      ctrl: self.gpm.hasCtrlKey(modifier),
-    };
-
-    self.emit('mouse', key);
-  });
-
-  this.gpm.on('btnup', function (btn, modifier, x, y) {
-    x--, y--;
-
-    var key = {
-      name: 'mouse',
-      type: 'GPM',
-      action: 'mouseup',
-      button: self.gpm.ButtonName(btn),
-      raw: [btn, modifier, x, y],
-      x: x,
-      y: y,
-      shift: self.gpm.hasShiftKey(modifier),
-      meta: self.gpm.hasMetaKey(modifier),
-      ctrl: self.gpm.hasCtrlKey(modifier),
-    };
-
-    self.emit('mouse', key);
-  });
-
-  this.gpm.on('move', function (btn, modifier, x, y) {
-    x--, y--;
-
-    var key = {
-      name: 'mouse',
-      type: 'GPM',
-      action: 'mousemove',
-      button: self.gpm.ButtonName(btn),
-      raw: [btn, modifier, x, y],
-      x: x,
-      y: y,
-      shift: self.gpm.hasShiftKey(modifier),
-      meta: self.gpm.hasMetaKey(modifier),
-      ctrl: self.gpm.hasCtrlKey(modifier),
-    };
-
-    self.emit('mouse', key);
-  });
-
-  this.gpm.on('drag', function (btn, modifier, x, y) {
-    x--, y--;
-
-    var key = {
-      name: 'mouse',
-      type: 'GPM',
-      action: 'mousemove',
-      button: self.gpm.ButtonName(btn),
-      raw: [btn, modifier, x, y],
-      x: x,
-      y: y,
-      shift: self.gpm.hasShiftKey(modifier),
-      meta: self.gpm.hasMetaKey(modifier),
-      ctrl: self.gpm.hasCtrlKey(modifier),
-    };
-
-    self.emit('mouse', key);
-  });
-
-  this.gpm.on('mousewheel', function (btn, modifier, x, y, dx, dy) {
-    var key = {
-      name: 'mouse',
-      type: 'GPM',
-      action: dy > 0 ? 'wheelup' : 'wheeldown',
-      button: self.gpm.ButtonName(btn),
-      raw: [btn, modifier, x, y, dx, dy],
-      x: x,
-      y: y,
-      shift: self.gpm.hasShiftKey(modifier),
-      meta: self.gpm.hasMetaKey(modifier),
-      ctrl: self.gpm.hasCtrlKey(modifier),
-    };
-
-    self.emit('mouse', key);
-  });
-};
+// Legacy Linux console GPM hooks kept as safe no-ops for API compatibility
+Program.prototype.enableGpm = function () {};
 
 Program.prototype.disableGpm = function () {
   if (this.gpm) {
-    this.gpm.stop();
+    if (typeof this.gpm.stop === 'function') this.gpm.stop();
     delete this.gpm;
   }
 };
@@ -1929,12 +1861,44 @@ Program.prototype.__defineSetter__('title', function (title) {
 //  if (!screen.copyToClipboard(text)) {
 //    execClipboardProgram(text);
 //  }
+// Universal OSC 52 clipboard write (works across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Windows Terminal, tmux, and SSH).
 Program.prototype.copyToClipboard = function (text) {
-  if (this.isiTerm2) {
-    this._twrite('\x1b]50;CopyToCliboard=' + text + '\x07');
-    return true;
-  }
-  return false;
+  const str = text == null ? '' : String(text);
+  const encoded = Buffer.from(str, 'utf8').toString('base64');
+  this._twrite('\x1b]52;c;' + encoded + '\x07');
+  return true;
+};
+
+Program.prototype.enableBracketedPaste = function () {
+  if (this._bracketedPasteEnabled) return;
+  this._bracketedPasteEnabled = true;
+  return this._write('\x1b[?2004h');
+};
+
+Program.prototype.disableBracketedPaste = function () {
+  if (!this._bracketedPasteEnabled) return;
+  this._bracketedPasteEnabled = false;
+  return this._write('\x1b[?2004l');
+};
+
+Program.prototype.enableKittyKeyboard = function (flags) {
+  const level = typeof flags === 'number' ? flags : 1;
+  this._kittyKeyboardEnabled = true;
+  return this._write('\x1b[>' + level + 'u');
+};
+
+Program.prototype.disableKittyKeyboard = function () {
+  if (!this._kittyKeyboardEnabled) return;
+  this._kittyKeyboardEnabled = false;
+  return this._write('\x1b[<u');
+};
+
+Program.prototype.enableSyncOutput = function () {
+  return this._write('\x1b[?2026h');
+};
+
+Program.prototype.disableSyncOutput = function () {
+  return this._write('\x1b[?2026l');
 };
 
 // Only XTerm and iTerm2. If you know of any others, post them.
@@ -2693,16 +2657,40 @@ Program.prototype._attr = function (param, val) {
       return '\x1b[m';
     case 'bold':
       return val === false ? '\x1b[22m' : '\x1b[1m';
+    case 'dim':
+      return val === false ? '\x1b[22m' : '\x1b[2m';
+    case 'italic':
+    case 'italics':
+      return val === false ? '\x1b[23m' : '\x1b[3m';
     case 'ul':
     case 'underline':
     case 'underlined':
+    case 'single ul':
+    case 'single underline':
       return val === false ? '\x1b[24m' : '\x1b[4m';
+    case 'double ul':
+    case 'double underline':
+      return val === false ? '\x1b[24m' : '\x1b[4:2m';
+    case 'curly ul':
+    case 'curly underline':
+    case 'undercurl':
+      return val === false ? '\x1b[24m' : '\x1b[4:3m';
+    case 'dotted ul':
+    case 'dotted underline':
+      return val === false ? '\x1b[24m' : '\x1b[4:4m';
+    case 'dashed ul':
+    case 'dashed underline':
+      return val === false ? '\x1b[24m' : '\x1b[4:5m';
     case 'blink':
       return val === false ? '\x1b[25m' : '\x1b[5m';
     case 'inverse':
       return val === false ? '\x1b[27m' : '\x1b[7m';
     case 'invisible':
       return val === false ? '\x1b[28m' : '\x1b[8m';
+    case 'strikethrough':
+    case 'strike':
+    case 'crossed':
+      return val === false ? '\x1b[29m' : '\x1b[9m';
 
     // 8-color foreground
     case 'black fg':
@@ -2815,55 +2803,50 @@ Program.prototype._attr = function (param, val) {
       if (val === false) return '';
       return this.term('rxvt') ? '\x1b[100m' : '\x1b[39;49m';
 
-    default:
-      // 256-color fg and bg
-      if (param[0] === '#') {
-        param = param.replace(/#(?:[0-9a-f]{3}){1,2}/i, colors.match);
-      }
-
-      m = /^(-?\d+) (fg|bg)$/.exec(param);
-      if (m) {
-        color = +m[1];
-
-        if (val === false || color === -1) {
-          return this._attr('default ' + m[2]);
+    default: {
+      const roleMatch = /^(.+)\s+(fg|bg|ul)$/.exec(param);
+      if (roleMatch) {
+        const rawColor = roleMatch[1].trim();
+        const role = roleMatch[2];
+        if (val === false || rawColor === '-1' || rawColor === 'default') {
+          if (role === 'fg') return '\x1b[39m';
+          if (role === 'bg') return '\x1b[49m';
+          return '\x1b[59m';
         }
 
-        color = colors.reduce(color, this.tput.colors);
-
-        if (color < 16 || (this.tput && this.tput.colors <= 16)) {
-          if (m[2] === 'fg') {
-            if (color < 8) {
-              color += 30;
-            } else if (color < 16) {
-              color -= 8;
-              color += 90;
-            }
-          } else if (m[2] === 'bg') {
-            if (color < 8) {
-              color += 40;
-            } else if (color < 16) {
-              color -= 8;
-              color += 100;
-            }
+        const parsed = parseColorChannel(rawColor);
+        if (parsed.kind === 'rgb') {
+          const prefix = role === 'fg' ? 38 : role === 'bg' ? 48 : 58;
+          return `\x1b[${prefix};2;${parsed.r};${parsed.g};${parsed.b}m`;
+        }
+        if (parsed.kind === 'palette') {
+          if (role === 'ul') {
+            return `\x1b[58;5;${parsed.index}m`;
           }
-          return '\x1b[' + color + 'm';
-        }
-
-        if (m[2] === 'fg') {
-          return '\x1b[38;5;' + color + 'm';
-        }
-
-        if (m[2] === 'bg') {
-          return '\x1b[48;5;' + color + 'm';
+          color = colors.reduce(
+            parsed.index,
+            this.tput ? this.tput.colors : 256
+          );
+          if (color < 16 || (this.tput && this.tput.colors <= 16)) {
+            if (role === 'fg') {
+              color = color < 8 ? color + 30 : color - 8 + 90;
+            } else {
+              color = color < 8 ? color + 40 : color - 8 + 100;
+            }
+            return '\x1b[' + color + 'm';
+          }
+          return role === 'fg'
+            ? '\x1b[38;5;' + color + 'm'
+            : '\x1b[48;5;' + color + 'm';
         }
       }
 
-      if (/^[\d;]*$/.test(param)) {
+      if (/^[\d;:]*$/.test(param)) {
         return '\x1b[' + param + 'm';
       }
 
       return null;
+    }
   }
 };
 
@@ -3504,24 +3487,20 @@ Program.prototype.disableMouse = function () {
 
 // Set Mouse
 Program.prototype.setMouse = function (opt, enable) {
-  if (opt.normalMouse !== null) {
+  if (opt.normalMouse != null) {
     opt.vt200Mouse = opt.normalMouse;
     opt.allMotion = opt.normalMouse;
   }
 
-  if (opt.hiliteTracking !== null) {
+  if (opt.hiliteTracking != null) {
     opt.vt200Hilite = opt.hiliteTracking;
   }
 
   if (enable === true) {
-    if (this._currentMouse) {
-      this.setMouse(opt);
-      Object.keys(opt).forEach(function (key) {
-        this._currentMouse[key] = opt[key];
-      }, this);
-      return;
+    this._currentMouse ??= {};
+    for (const [mode, value] of Object.entries(opt)) {
+      if (value != null) this._currentMouse[mode] = value;
     }
-    this._currentMouse = opt;
     this.mouseEnabled = true;
   } else if (enable === false) {
     delete this._currentMouse;
@@ -3532,7 +3511,7 @@ Program.prototype.setMouse = function (opt, enable) {
   //     tion Mouse Tracking.
   //     Ps = 9  -> Don't send Mouse X & Y on button press.
   // x10 mouse
-  if (opt.x10Mouse !== null) {
+  if (opt.x10Mouse != null) {
     if (opt.x10Mouse) this.setMode('?9');
     else this.resetMode('?9');
   }
@@ -3542,14 +3521,14 @@ Program.prototype.setMouse = function (opt, enable) {
   //     Ps = 1 0 0 0  -> Don't send Mouse X & Y on button press and
   //     release.  See the section Mouse Tracking.
   // vt200 mouse
-  if (opt.vt200Mouse !== null) {
+  if (opt.vt200Mouse != null) {
     if (opt.vt200Mouse) this.setMode('?1000');
     else this.resetMode('?1000');
   }
 
   //     Ps = 1 0 0 1  -> Use Hilite Mouse Tracking.
   //     Ps = 1 0 0 1  -> Don't use Hilite Mouse Tracking.
-  if (opt.vt200Hilite !== null) {
+  if (opt.vt200Hilite != null) {
     if (opt.vt200Hilite) this.setMode('?1001');
     else this.resetMode('?1001');
   }
@@ -3557,7 +3536,7 @@ Program.prototype.setMouse = function (opt, enable) {
   //     Ps = 1 0 0 2  -> Use Cell Motion Mouse Tracking.
   //     Ps = 1 0 0 2  -> Don't use Cell Motion Mouse Tracking.
   // button event mouse
-  if (opt.cellMotion !== null) {
+  if (opt.cellMotion != null) {
     if (opt.cellMotion) this.setMode('?1002');
     else this.resetMode('?1002');
   }
@@ -3565,7 +3544,7 @@ Program.prototype.setMouse = function (opt, enable) {
   //     Ps = 1 0 0 3  -> Use All Motion Mouse Tracking.
   //     Ps = 1 0 0 3  -> Don't use All Motion Mouse Tracking.
   // any event mouse
-  if (opt.allMotion !== null) {
+  if (opt.allMotion != null) {
     // NOTE: Latest versions of tmux seem to only support cellMotion (not
     // allMotion). We pass all motion through to the terminal.
     if (this.tmux && this.tmuxVersion >= 2) {
@@ -3579,51 +3558,51 @@ Program.prototype.setMouse = function (opt, enable) {
 
   //     Ps = 1 0 0 4  -> Send FocusIn/FocusOut events.
   //     Ps = 1 0 0 4  -> Don't send FocusIn/FocusOut events.
-  if (opt.sendFocus !== null) {
+  if (opt.sendFocus != null) {
     if (opt.sendFocus) this.setMode('?1004');
     else this.resetMode('?1004');
   }
 
   //     Ps = 1 0 0 5  -> Enable Extended Mouse Mode.
   //     Ps = 1 0 0 5  -> Disable Extended Mouse Mode.
-  if (opt.utfMouse !== null) {
+  if (opt.utfMouse != null) {
     if (opt.utfMouse) this.setMode('?1005');
     else this.resetMode('?1005');
   }
 
   // sgr mouse
-  if (opt.sgrMouse !== null) {
+  if (opt.sgrMouse != null) {
     if (opt.sgrMouse) this.setMode('?1006');
     else this.resetMode('?1006');
   }
 
   // urxvt mouse
-  if (opt.urxvtMouse !== null) {
+  if (opt.urxvtMouse != null) {
     if (opt.urxvtMouse) this.setMode('?1015');
     else this.resetMode('?1015');
   }
 
   // dec mouse
-  if (opt.decMouse !== null) {
+  if (opt.decMouse != null) {
     if (opt.decMouse) this._write("\x1b[1;2'z\x1b[1;3'{");
     else this._write("\x1b['z");
   }
 
   // pterm mouse
-  if (opt.ptermMouse !== null) {
+  if (opt.ptermMouse != null) {
     if (opt.ptermMouse) this._write('\x1b[>1h\x1b[>6h\x1b[>7h\x1b[>1h\x1b[>9l');
     else this._write('\x1b[>1l\x1b[>6l\x1b[>7l\x1b[>1l\x1b[>9h');
   }
 
   // jsbterm mouse
-  if (opt.jsbtermMouse !== null) {
+  if (opt.jsbtermMouse != null) {
     // + = advanced mode
     if (opt.jsbtermMouse) this._write('\x1b[0~ZwLMRK+1Q\x1b\\');
     else this._write('\x1b[0~ZwQ\x1b\\');
   }
 
   // gpm mouse
-  if (opt.gpmMouse !== null) {
+  if (opt.gpmMouse != null) {
     if (opt.gpmMouse) this.enableGpm();
     else this.disableGpm();
   }
