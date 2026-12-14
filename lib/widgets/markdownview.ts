@@ -407,16 +407,17 @@ export class MarkdownView extends ScrollableBox {
   }
 
   private getInnerRenderWidth(): number {
+    const reserved = this.iwidth + (this.scrollbar ? 1 : 0);
     if (!this.detached) {
       try {
-        const w = this.width - this.iwidth;
+        const w = this.width - reserved;
         if (Number.isFinite(w) && w > 8) return w;
       } catch {
         // Fallback width
       }
     }
     if (typeof this.options?.width === 'number') {
-      return Math.max(16, this.options.width - (this.border ? 2 : 0));
+      return Math.max(16, this.options.width - reserved);
     }
     return 72;
   }

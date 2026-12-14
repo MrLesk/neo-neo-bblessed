@@ -214,6 +214,21 @@ describe('2027 UX, Developer, and Image Widgets', () => {
     expect(harness.containsText('index.ts')).toBe(true);
   });
 
+  it('fits a Markdown rule on one line beside a scrollbar', () => {
+    harness = createTestScreen({ cols: 40, rows: 8 });
+    blessed.markdownview({
+      parent: harness.screen,
+      width: '100%',
+      height: '100%',
+      scrollbar: {},
+      markdown: 'Title\n---\nBody',
+    });
+
+    harness.render();
+    expect(harness.getLine(1)).toBe('─'.repeat(39));
+    expect(harness.getLine(2)).toBe('Body');
+  });
+
   it('renders SplitPane, Tabs, MarkdownView, DiffView, and half-block TrueColor ImageBox', () => {
     harness = createTestScreen({ cols: 90, rows: 26 });
 

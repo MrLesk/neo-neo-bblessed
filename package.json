@@ -1,6 +1,6 @@
 {
   "name": "neo-neo-bblessed",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Zero-dependency, 24-bit TrueColor Terminal UI framework for TypeScript, Node.js, and Bun with Flexbox/Grid layout, reactive signals, modern widgets, and Braille data visualization.",
   "license": "MIT",
   "author": "Alex Gavrilescu (https://github.com/MrLesk)",
