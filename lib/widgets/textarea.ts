@@ -9,14 +9,19 @@
  * Modules
  */
 
-import unicode from '../unicode.js';
-import Node from './node.js';
+import { segmentGraphemes } from '../unicode.js';
 import inputFactory from './input.js';
 const Input = inputFactory.Input;
 import scrollableTextFactory from './scrollabletext.js';
 const ScrollableText = scrollableTextFactory.ScrollableText;
 
 var nextTick = global.setImmediate || process.nextTick.bind(process);
+const specialKeys: Record<string, string> = {
+  '\t': 'tab',
+  '\x1b': 'escape',
+  '\r': 'return',
+  '\n': 'enter',
+};
 
 /**
  * Interfaces
@@ -27,6 +32,7 @@ export interface TextareaOptions {
   value?: string;
   inputOnFocus?: boolean;
   keys?: boolean;
+  ignoreKeys?: boolean | string[];
   vi?: boolean;
   mouse?: boolean;
   [key: string]: any;
@@ -51,6 +57,7 @@ interface MouseData {
 }
 
 interface TextareaScreen {
+  tabc: string;
   focused: any;
   program: {
     x: number;
@@ -80,17 +87,11 @@ interface TextareaCoords {
   yl: number;
 }
 
-interface WrapResult {
-  real: string[];
-  fake: string[];
-  rtof: number[];
-  length: number;
-}
-
 interface TextareaCLines {
   real: string[];
   fake: string[];
   rtof: number[];
+  ftor: number[][];
   length: number;
 }
 
@@ -142,7 +143,6 @@ interface TextareaInterface extends Input {
   strWidth(str: string): number;
   setContent(content: string): void;
   setScroll(offset: number): void;
-  _wrapContent(content: string, width: number): WrapResult;
   emit(event: string, ...args: any[]): any;
   on(event: string, listener: Function): void;
   removeListener(event: string, listener: Function): void;
@@ -155,6 +155,10 @@ interface TextareaInterface extends Input {
 
 class Textarea extends ScrollableText {
   type = 'textarea';
+  ignoreKeys: string[];
+  // Keep the edit position in the original string. Rows and cells are a
+  // projection that can change when a line wraps or the terminal resizes.
+  protected caret: number;
   offsetY: number;
   offsetX: number;
   value: string;
@@ -182,12 +186,16 @@ class Textarea extends ScrollableText {
     this.offsetX = 0;
 
     this.value = options.value || '';
+    this.caret = this.value.length;
+    this.ignoreKeys = Array.isArray(options.ignoreKeys)
+      ? options.ignoreKeys
+      : [];
 
     // Defer binding until after constructor completes to ensure method is available
     setImmediate(() => {
       if (typeof this._updateCursor === 'function') {
         this.__updateCursor = this._updateCursor.bind(this);
-        this.on('resize', this.__updateCursor);
+        this.on('resize', () => this.positionCursor(this.caret));
         this.on('move', this.__updateCursor);
       }
     });
@@ -221,32 +229,50 @@ class Textarea extends ScrollableText {
     return { x: this.offsetX, y: this.offsetY };
   }
 
+  // The public cursor uses negative cell offsets from the end of a
+  // wrapped row. A real line break consumes a character, a wrap does not.
   setCursor(x: number, y: number): void {
+    const rows = this._clines;
+    const row = rows.length - 1 + y;
+    if (row < 0 || row >= rows.length) return;
+    const line = rows.rtof[row];
+    const lines = this.value.split('\n');
+    const start = lines.slice(0, line).join('\n').length + (line ? 1 : 0);
+    let column = x;
+    for (let i = rows.ftor[line][0]; i <= row; i++) {
+      column += this.strWidth(rows[i]);
+    }
+
     this.offsetX = x;
     this.offsetY = y;
+    this.placeCaret(lines[line], start, column);
+  }
+
+  // Cells on screen can represent more than one code unit in the value.
+  protected placeCaret(text: string, start: number, column: number): void {
+    this.caret = start;
+    for (const char of segmentGraphemes(text)) {
+      const width = this.inputWidth(char);
+      if (width > column) break;
+      column -= width;
+      this.caret += char.length;
+    }
+    this.offsetX -= column;
   }
 
   moveCursor(x: number, y: number): void {
-    var prevLine = this._clines.length - 1 + this.offsetY;
-    let sync = false;
-    if (y <= 0 && y > this._clines.length * -1) {
-      sync = this.offsetY !== y;
-      this.offsetY = y;
+    const rows = this._clines;
+    const row = rows.length - 1 + y;
+    if (row < 0 || row >= rows.length) return;
+    const width = this.strWidth(rows[row]);
+    if (this.offsetY !== y) {
+      const previous = rows[rows.length - 1 + this.offsetY];
+      const column = this.strWidth(previous) + this.offsetX;
+      x = Math.min(0, column - width);
     }
-    var currentLine = this._clines.length - 1 + this.offsetY;
-    var currentText = this._clines[currentLine];
-
-    if (sync) {
-      var prevText = this._clines[prevLine];
-      var positionFromBegin = Math.max(
-        this.strWidth(prevText) + this.offsetX,
-        0
-      );
-      x = Math.max(0, this.strWidth(currentText) - positionFromBegin) * -1;
-    }
-    if (x <= 0 && x >= this.strWidth(currentText) * -1) {
-      this.offsetX = x;
-    }
+    if (x > 0 || x < -width) return;
+    this.setCursor(x, y);
+    this._typeScroll();
     this._updateCursor(true);
     this.screen.render();
   }
@@ -266,14 +292,6 @@ class Textarea extends ScrollableText {
       line,
       cx,
       cy;
-
-    // Stop a situation where the textarea begins scrolling
-    // and the last cline appears to always be empty from the
-    // _typeScroll `+ '\n'` thing.
-    // Maybe not necessary anymore?
-    if (currentText === '' && this.value[this.value.length - 1] !== '\n') {
-      //currentText = this._clines[currentLine - 1] || '';
-    }
 
     line = Math.min(
       currentLine - (this.childBase || 0),
@@ -394,246 +412,101 @@ class Textarea extends ScrollableText {
     this.on('blur', this.__done);
   }
 
+  protected inputWidth(text: string): number {
+    return this.strWidth(text.replace(/\t/g, this.screen.tabc));
+  }
+
+  // Textarea reserves a cell for the cursor and wraps long lines. Use the
+  // renderer's row map rather than predicting how new text will wrap.
+  protected positionCursor(index: number): void {
+    this.caret = index;
+    if (this.content !== this.value) this.setContent(this.value);
+    const rows = this._clines;
+    if (this.detached || !rows) return;
+    const suffix = this.value.slice(index).split('\n');
+    const wrapped = rows.ftor[rows.fake.length - suffix.length];
+    let row = wrapped[wrapped.length - 1];
+    let cells = this.inputWidth(suffix[0]);
+    while (row > wrapped[0] && cells > this.strWidth(rows[row])) {
+      cells -= this.strWidth(rows[row]);
+      row--;
+    }
+    this.offsetX = 0 - cells;
+    this.offsetY = row - rows.length + 1;
+    this._typeScroll();
+    this._updateCursor();
+  }
+
+  private replaceText(start: number, end: number, text: string): void {
+    if (start === end && !text) return;
+    const next = this.value.slice(0, start) + text + this.value.slice(end);
+    this.value = this._value = next;
+    this.positionCursor(start + text.length);
+    this.emit('change', this.value);
+    this.screen.render();
+  }
+
   _listener(ch: string, key: KeyData): void {
-    var done = this._done,
-      value = this.value;
-
-    if (key.name === 'return') return;
-    if (key.name === 'enter') {
-      ch = '\n';
-    }
-    const cursor = this.getCursor();
-
-    // TODO: Handle directional keys.
     if (
-      key.name === 'left' ||
-      key.name === 'right' ||
-      key.name === 'up' ||
-      key.name === 'down' ||
-      key.name === 'end' ||
-      key.name === 'home'
-    ) {
-      if (key.name === 'left') {
-        cursor.x--;
-      } else if (key.name === 'right') {
-        cursor.x++;
-      }
-      if (key.name === 'up') {
-        cursor.y--;
-      } else if (key.name === 'down') {
-        cursor.y++;
-      }
+      this.ignoreKeys.includes(key.name) ||
+      this.ignoreKeys.includes(specialKeys[ch])
+    )
+      return;
+    this.handleKey(ch, key);
+  }
 
-      if (key.name === 'end') {
-        cursor.x = 0;
-      } else if (key.name === 'home') {
-        const currentLine = this._clines.length - 1 + this.offsetY;
-        const currentLineLength = this.strWidth(
-          this._clines[currentLine] ?? ''
-        );
-        cursor.x = -currentLineLength;
-      }
-
-      this.moveCursor(cursor.x, cursor.y);
-    }
-
+  protected handleKey(ch: string, key: KeyData): void {
+    if (key.name === 'return') return;
+    if (key.name === 'escape') return this._done(null, null);
     if (this.options.keys && key.ctrl && key.name === 'e') {
       return this.readEditor();
     }
 
-    // TODO: Optimize typing by writing directly
-    // to the screen and screen buffer here.
-    if (key.name === 'escape') {
-      done(null, null);
-    } else if (key.name === 'backspace') {
-      if (this.value.length) {
-        if (this.screen.fullUnicode) {
-        } else {
-          if (cursor.x === 0 && cursor.y === 0) {
-            this.value = this.value.slice(0, -1);
-          } else {
-            const realLines = this._clines.real.slice();
-            const fakeLines = this._clines.fake.slice();
-            const mapper = this._clines.rtof;
-
-            const currentLine = realLines.length - 1 + cursor.y;
-
-            const fakeLineIndex = mapper[currentLine];
-
-            let fakeCursorPosition = 0;
-            for (let i = 0; i <= currentLine; i++) {
-              if (mapper[i] === fakeLineIndex) {
-                fakeCursorPosition += this.strWidth(realLines[i]);
-              }
-            }
-            fakeCursorPosition += cursor.x;
-
-            let realCursorPosition =
-              this.strWidth(realLines[currentLine]) + cursor.x;
-
-            if (fakeLines[fakeLineIndex] === '') {
-              fakeLines.splice(fakeLineIndex, 1);
-            } else if (cursor.x === -this.strWidth(realLines[currentLine])) {
-              if (currentLine > 0) {
-                const lineLengthBefore = this.strWidth(
-                  realLines[currentLine - 1] ?? ''
-                );
-
-                if (mapper[currentLine] !== mapper[currentLine - 1]) {
-                  const currentLineString = fakeLines.splice(fakeLineIndex, 1);
-                  fakeLines[fakeLineIndex - 1] += currentLineString;
-                } else {
-                }
-
-                const predict = this._wrapContent(
-                  fakeLines.join('\n'),
-                  this.width - this.iwidth
-                );
-
-                cursor.x = -(
-                  this.strWidth(predict[currentLine - 1] ?? '') -
-                  lineLengthBefore
-                );
-                if (predict.real.length === realLines.length) {
-                  cursor.y--;
-                }
-              }
-            } else {
-              fakeLines[fakeLineIndex] =
-                fakeLines[fakeLineIndex].slice(0, fakeCursorPosition - 1) +
-                fakeLines[fakeLineIndex].slice(fakeCursorPosition);
-              const predict = this._wrapContent(
-                fakeLines.join('\n'),
-                this.width - this.iwidth
-              );
-              cursor.x = -(
-                this.strWidth(predict.real[currentLine]) -
-                realCursorPosition +
-                1
-              );
-              if (predict.real.length !== realLines.length) {
-                cursor.y++;
-              }
-            }
-            this.value = fakeLines.join('\n');
-            this.setCursor(cursor.x, cursor.y);
-          }
-        }
-      }
-    } else if (key.name === 'delete') {
-      if (this.value.length) {
-        if (this.screen.fullUnicode) {
-        } else {
-          const currentLine = this._clines.length - 1 + cursor.y;
-          if (cursor.x === 0 && cursor.y === 0) {
-          } else {
-            const realLines = this._clines.real.slice();
-            const fakeLines = this._clines.fake.slice();
-            const mapper = this._clines.rtof;
-
-            const currentLine = realLines.length - 1 + cursor.y;
-
-            const fakeLineIndex = mapper[currentLine];
-
-            let fakeCursorPosition = 0;
-            for (let i = 0; i <= currentLine; i++) {
-              if (mapper[i] === fakeLineIndex) {
-                fakeCursorPosition += this.strWidth(realLines[i]);
-              }
-            }
-            fakeCursorPosition += cursor.x;
-
-            let realCursorPosition =
-              this.strWidth(realLines[currentLine]) + cursor.x;
-
-            if (fakeLines[fakeLineIndex] === '') {
-              const nextLineLength = this.strWidth(
-                fakeLines[fakeLineIndex + 1] ?? ''
-              );
-              fakeLines.splice(fakeLineIndex, 1);
-              cursor.y++;
-              cursor.x = -nextLineLength;
-            } else {
-              if (fakeLineIndex < fakeLines.length - 1) {
-                if (cursor.x === -this.strWidth(realLines[currentLine])) {
-                  fakeLines[fakeLineIndex] =
-                    fakeLines[fakeLineIndex].substring(1);
-                } else {
-                  fakeLines[fakeLineIndex] =
-                    fakeLines[fakeLineIndex].slice(0, fakeCursorPosition) +
-                    fakeLines[fakeLineIndex].slice(fakeCursorPosition + 1);
-                }
-                const predict = this._wrapContent(
-                  fakeLines.join('\n'),
-                  this.width - this.iwidth
-                );
-                cursor.x = -(
-                  this.strWidth(predict.real[currentLine]) - realCursorPosition
-                );
-                if (predict.real.length !== realLines.length) {
-                  cursor.y++;
-                }
-              }
-            }
-            this.value = fakeLines.join('\n');
-            this.setCursor(cursor.x, cursor.y);
-          }
-        }
-      }
-    } else if (ch) {
-      if (!/^[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]$/.test(ch)) {
-        if (cursor.x === 0 && cursor.y === 0) {
-          this.value += ch;
-        } else if (cursor.x >= this.value.length * -1) {
-          const realLines = this._clines.real.slice();
-          const fakeLines = this._clines.fake.slice();
-          const mapper = this._clines.rtof;
-
-          const currentLine = realLines.length - 1 + cursor.y;
-
-          const fakeLineIndex = mapper[currentLine];
-          let fakeCursorPosition = 0;
-          for (let i = 0; i <= currentLine; i++) {
-            if (mapper[i] === fakeLineIndex) {
-              fakeCursorPosition += this.strWidth(realLines[i]);
-            }
-          }
-          fakeCursorPosition += cursor.x;
-
-          fakeLines[fakeLineIndex] =
-            fakeLines[fakeLineIndex].slice(0, fakeCursorPosition) +
-            ch +
-            fakeLines[fakeLineIndex].slice(fakeCursorPosition);
-
-          const predict = this._wrapContent(
-            fakeLines.join('\n'),
-            this.width - this.iwidth
-          );
-          if (ch === '\n') {
-            if (predict.real.length === realLines.length) {
-              cursor.y++;
-            }
-            cursor.x = -this.strWidth(predict[predict.length - 1 + cursor.y]);
-          }
-
-          this.value = fakeLines.join('\n');
-          this.setCursor(cursor.x, cursor.y);
-        }
-      }
+    const { x, y } = this.getCursor();
+    switch (key.name) {
+      case 'up':
+        return this.moveCursor(x, y - 1);
+      case 'down':
+        return this.moveCursor(x, y + 1);
+      case 'home':
+        return this.moveCursor(-this.strWidth(this._clines.at(y - 1)), y);
+      case 'end':
+        return this.moveCursor(0, y);
+      case 'enter':
+        ch = '\n';
+        break;
     }
 
-    if (this.value !== value) {
+    const index = this.caret;
+    if (key.name === 'backspace' || key.name === 'left') {
+      const before = segmentGraphemes(this.value.slice(0, index)).pop() ?? '';
+      const start = index - before.length;
+      if (key.name === 'backspace') return this.replaceText(start, index, '');
+      this.positionCursor(start);
       this.screen.render();
+      return;
+    }
+    if (key.name === 'delete' || key.name === 'right') {
+      const after = segmentGraphemes(this.value.slice(index))[0] ?? '';
+      const end = index + after.length;
+      if (key.name === 'delete') return this.replaceText(index, end, '');
+      this.positionCursor(end);
+      this.screen.render();
+      return;
+    }
+    if (key.ctrl && key.name === 'w') {
+      let start = index;
+      while (start && /\s/.test(this.value[start - 1])) start--;
+      while (start && !/\s/.test(this.value[start - 1])) start--;
+      return this.replaceText(start, index, '');
+    }
+    if (ch && !/^[\x00-\x08\x0b-\x1f\x7f]$/.test(ch)) {
+      this.replaceText(index, index, ch);
     }
   }
 
   _typeScroll(): void {
-    // XXX Workaround
-    //var height = this.height - this.iheight;
-    //if (this._clines.length - this.childBase > height) {
-    const currentLine = this._clines.length - 1 + this.offsetY;
-    this.setScroll(currentLine);
-    //}
+    this.setScroll(this._clines.length - 1 + this.offsetY);
   }
 
   getValue(): string {
@@ -641,16 +514,10 @@ class Textarea extends ScrollableText {
   }
 
   setValue(value?: string): void {
-    if (value == null) {
-      value = this.value;
-    }
-    if (this._value !== value) {
-      this.value = value;
-      this._value = value;
-      this.setContent(this.value);
-      this._typeScroll();
-      this._updateCursor();
-    }
+    value ??= this.value;
+    if (this._value === value) return;
+    this.value = this._value = value;
+    this.positionCursor(value.length);
   }
 
   clearInput(): any {

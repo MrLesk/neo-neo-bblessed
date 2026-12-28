@@ -291,6 +291,11 @@ Node.prototype.destroy = function (this: NodeInterface): void {
     el.destroyed = true;
     el.emit('destroy');
   }, this);
+  // detach() removes only the root from the screen's input targets.
+  if (this.children.length) {
+    this.screen.clickable = this.screen.clickable.filter(el => !el.destroyed);
+    this.screen.keyable = this.screen.keyable.filter(el => !el.destroyed);
+  }
 };
 
 Node.prototype.forDescendants = function (
