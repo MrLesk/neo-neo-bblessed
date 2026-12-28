@@ -15,6 +15,8 @@ describe('@microsoft/tui-test real-PTY end-to-end verification', () => {
         rows: 26,
         env: {
           ...process.env,
+          NO_COLOR: '',
+          FORCE_COLOR: '',
           COLORTERM: 'truecolor',
           TERM: 'xterm-256color',
         },
